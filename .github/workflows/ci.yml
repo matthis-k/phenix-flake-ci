@@ -43,7 +43,10 @@ jobs:
             "$fixture#checks.x86_64-linux.file-content" \
             "$fixture#checks.x86_64-linux.matrix-status" \
             "$fixture#checks.x86_64-linux.matrix-invalid" \
-            "$fixture#checks.x86_64-linux.multi-artifact"
+            "$fixture#checks.x86_64-linux.multi-artifact" \
+            "$fixture#checks.x86_64-linux.architecture-evidence-unit" \
+            "$fixture#checks.x86_64-linux.public-api-evidence-unit" \
+            "$fixture#checks.x86_64-linux.architecture-diff-unit"
           path="$(nix build --no-write-lock-file --no-link --print-out-paths "$fixture#checks.x86_64-linux.cli")"
           test -s "$path/result.json"
           if nix build --no-write-lock-file --no-link "$fixture#packages.x86_64-linux.assertion-fails"; then

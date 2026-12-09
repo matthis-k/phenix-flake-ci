@@ -449,3 +449,9 @@ remote execution for untrusted pull requests.
 
 See [backend configuration](docs/ci-backends.md) for a complete example,
 credential policy, local execution and verification.
+
+## Architecture evidence
+
+For a non-blocking dependency snapshot and a readable before/after diff, see
+[architecture evidence](docs/architecture-evidence.md). This utility is opt-in and
+does not change planning, required checks, or repository policy.

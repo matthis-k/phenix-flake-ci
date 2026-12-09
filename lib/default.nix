@@ -1,6 +1,10 @@
 let
   ciSchemaVersion = 3;
   mkCi = import ./mk-ci.nix;
+  mkArchitectureEvidence = import ./mk-architecture-evidence.nix;
+  mkArchitectureReport = import ./mk-architecture-report.nix;
+  mkPublicApiEvidence = import ./mk-public-api-evidence.nix;
+  mkArchitectureDiff = import ./mk-architecture-diff.nix;
   mkFlakeCheckConfig = import ./mk-flake-check-config.nix;
   mkFlakeCiWorkflow = import ./mk-flake-ci-workflow.nix;
   mkFlakeCiWorkflows = import ./mk-flake-ci-workflows.nix;
@@ -111,6 +115,10 @@ in
     ciSchemaVersion
     maintenanceCommandGraph
     mkCi
+    mkArchitectureEvidence
+    mkArchitectureReport
+    mkPublicApiEvidence
+    mkArchitectureDiff
     mkTest
     testAssert
     mkTestCases
