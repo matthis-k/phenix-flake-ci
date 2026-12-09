@@ -45,10 +45,26 @@
             ;;
         esac
       '';
+      sources = phenix-flake-ci.outPath + "/lib";
       program = "${cli}/bin/fixture-cli";
     in
     {
       checks.${system} = {
+        architecture-evidence-unit = pkgs.runCommand "architecture-evidence-unit" { nativeBuildInputs = [ pkgs.cargo ]; } ''
+          ${pkgs.python3}/bin/python -B ${sources}/test-architecture-evidence.py -v
+          touch "$out"
+        '';
+        public-api-evidence-unit = pkgs.runCommand "public-api-evidence-unit" { } ''
+          ${pkgs.python3}/bin/python -B ${sources}/test-public-api-evidence.py -v
+          touch "$out"
+        '';
+        architecture-diff-unit = pkgs.runCommand "architecture-diff-unit" {
+          nativeBuildInputs = [ pkgs.git ];
+          PHENIX_ARCHITECTURE_DIFF_BIN = "${ciLib.mkArchitectureDiff { inherit pkgs; }}/bin/phenix-architecture-diff";
+        } ''
+          ${pkgs.python3}/bin/python -B ${sources}/test-architecture-diff.py -v
+          touch "$out"
+        '';
         cli = ciLib.mkTest {
           inherit pkgs;
           name = "cli-contract";
