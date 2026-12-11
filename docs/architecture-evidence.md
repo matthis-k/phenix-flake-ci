@@ -133,8 +133,12 @@ and public struct fields, with source declaration locations. The JSON files
 preserve canonical snapshots, the diff and separate source locations. Local
 re-exports lead to the underlying canonical compiler definition; the displayed
 definition path is not a consumer import path. Alias-only changes and ambiguous
-globs are not reported as API verdicts. The common field-type forms also preserve
-nesting, so `Option<Vec<T>>` is distinct from `Vec<Option<T>>`.
+globs are not reported as API verdicts. Common type forms in fields and free-function signatures also preserve
+nesting, so `Option<Vec<T>>` is distinct from `Vec<Option<T>>` even when
+the named relationships are identical. Function shapes are recorded by
+argument position and return; unsupported forms are omitted rather than
+guessed. Snapshot schema 3 includes this additional evidence and must be
+compared with a fresh schema 3 baseline.
 
 No prose or function bodies enter the graph. This is not API compatibility
 checking: methods, enum fields, external re-exports, attributes, and generic/trait
