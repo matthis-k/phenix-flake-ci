@@ -231,6 +231,38 @@ class PublicApi(unittest.TestCase):
         self.assertEqual((removed["item"], removed["change"]),
                          ("example::Event::Empty", "removed"))
 
+    def test_inherent_functions_preserve_specialized_impl_identity(self):
+        raw = fixture()
+        raw["index"]["0"]["inner"]["module"]["items"].append(4)
+        raw["paths"]["4"] = {"crate_id": 0, "path": ["example", "State"]}
+        raw["index"]["4"] = item("State", {"struct": {"kind": "unit", "impls": [5, 6, 7, 8]}})
+        def implementation(ty, children, trait=None):
+            return item(None, {"impl": {
+                "for": {"resolved_path": {"id": 4, "args": {"angle_bracketed": {
+                    "args": [ty], "constraints": []}}}},
+                "trait": trait, "is_synthetic": False, "blanket_impl": None, "items": children,
+            }}, "default")
+        raw["index"].update({
+            "5": implementation({"type": {"primitive": "u32"}}, [9, 10]),
+            "6": implementation({"type": {"primitive": "u64"}}, [11]),
+            "7": implementation({"type": {"primitive": "u32"}}, [12], {"id": 3}),
+            "8": implementation({"const": {"expr": "42"}}, [13]),
+        })
+        def function(name, visibility="public"):
+            return item(name, {"function": {"sig": {"inputs": [], "output": {"primitive": "bool"}}}}, visibility)
+        raw["index"].update({"9": function("get"), "10": function("private", "crate"),
+                             "11": function("get"), "12": function("trait_only"),
+                             "13": function("unsupported")})
+        a, locations = api.capture(raw, "default")
+        methods = [x["item"] for x in a["items"] if x["kind"] == "inherent function"]
+        self.assertEqual(methods, ["<example::State<u32>>::get", "<example::State<u64>>::get"])
+        self.assertEqual(a["coverage"]["unsupportedInherentTargets"], 1)
+        raw["index"]["11"]["inner"]["function"]["sig"]["output"] = {"primitive": "u64"}
+        b, new_locations = api.capture(raw, "default")
+        [change] = api.compare(a, b)
+        self.assertEqual(change["item"], "<example::State<u64>>::get")
+        self.assertIn("unsupported impl target shapes: 1 → 1", api.review(a, b, locations, new_locations))
+
     def test_location_must_remain_inside_source_tree(self):
         raw = fixture()
         for filename in ("/tmp/private/src.rs", "../other/src.rs"):
