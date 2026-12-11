@@ -193,6 +193,12 @@ class PublicApi(unittest.TestCase):
                                     "types": [{"position": "return", "type": "other::Tool"}],
                                     "typeShapes": [{"position": "return", "shape": "other::Tool"}]}])
         self.assertEqual(locations["example::Provider::get"]["line"], 20)
+        raw["index"]["5"]["inner"]["function"] = {"sig": {"inputs": [], "output": None}}
+        changed, new_locations = api.capture(raw, "default")
+        [change] = api.compare(graph, changed)
+        self.assertEqual(change["item"], "example::Provider::get")
+        self.assertEqual(change["functionShapes"]["after"], [{"position": "return", "shape": "()"}])
+        self.assertIn("src/lib.rs:20", api.review(graph, changed, locations, new_locations))
 
     def test_enum_payloads_and_empty_variants(self):
         raw = fixture()
@@ -219,6 +225,11 @@ class PublicApi(unittest.TestCase):
         self.assertEqual(change["item"], "example::Event::Record::value")
         self.assertEqual(change["fieldShape"], {"before": "u32", "after": "u64"})
         self.assertIn("Changed field", api.review(a, b, locations, new_locations))
+        raw["index"]["4"]["inner"]["enum"]["variants"].remove(5)
+        without_empty, _ = api.capture(raw, "default")
+        [removed] = api.compare(b, without_empty)
+        self.assertEqual((removed["item"], removed["change"]),
+                         ("example::Event::Empty", "removed"))
 
     def test_location_must_remain_inside_source_tree(self):
         raw = fixture()
