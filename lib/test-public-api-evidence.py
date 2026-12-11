@@ -39,7 +39,9 @@ class PublicApi(unittest.TestCase):
         graph, locations = api.capture(fixture(), "default")
         self.assertEqual(graph["items"], [{"item": "example::open", "kind": "function", "types": [
             {"position": "argument 1", "type": "other::Tool"},
-            {"position": "return", "type": "other::Tool"}]}])
+            {"position": "return", "type": "other::Tool"}], "typeShapes": [
+                {"position": "argument 1", "shape": "&other::Tool"},
+                {"position": "return", "shape": "other::Tool"}]}])
         self.assertEqual(locations, {"example::open": {"path": "src/lib.rs", "line": 3}})
 
     def test_ignores_docs_line_numbers_and_compiler_ids(self):
@@ -136,6 +138,44 @@ class PublicApi(unittest.TestCase):
         self.assertEqual(api.field_shape(a, paths), "example::Option<example::Vec<bool>>")
         self.assertEqual(api.field_shape(b, paths), "example::Vec<example::Option<bool>>")
         self.assertIsNone(api.field_shape({"dyn_trait": {}}, paths))
+
+    def test_function_shape_diff_with_identical_relationships(self):
+        raw = fixture()
+        raw["paths"].update({"7": {"path": ["core", "Option"]},
+                             "9": {"path": ["alloc", "Vec"]}})
+        def applied(ident, child):
+            return {"resolved_path": {"id": ident, "args": {
+                "angle_bracketed": {"args": [{"type": child}], "constraints": []}}}}
+        primitive = {"primitive": "bool"}
+        a_type = applied(7, applied(9, primitive))
+        b_type = applied(9, applied(7, primitive))
+        sig = raw["index"]["1"]["inner"]["function"]["sig"]
+        for position in ("argument", "return"):
+            with self.subTest(position=position):
+                sig["inputs"][0][1] = a_type
+                sig["output"] = a_type
+                a, a_locations = api.capture(raw, "default")
+                if position == "argument":
+                    sig["inputs"][0][1] = b_type
+                else:
+                    sig["output"] = b_type
+                b, b_locations = api.capture(raw, "default")
+                [change] = api.compare(a, b)
+                self.assertEqual(change["before"], change["after"])
+                self.assertNotEqual(change["functionShapes"]["before"],
+                                    change["functionShapes"]["after"])
+                review = api.review(a, b, a_locations, b_locations)
+                self.assertIn("core::Option<alloc::Vec<bool>>", review)
+                self.assertIn("alloc::Vec<core::Option<bool>>", review)
+
+    def test_unknown_function_shape_is_not_invented(self):
+        raw = fixture()
+        sig = raw["index"]["1"]["inner"]["function"]["sig"]
+        sig["inputs"][0][1] = {"dyn_trait": {}}
+        sig["output"] = None
+        graph, _ = api.capture(raw, "default")
+        self.assertEqual(graph["items"][0]["typeShapes"], [
+            {"position": "return", "shape": "()"}])
 
     def test_location_must_remain_inside_source_tree(self):
         raw = fixture()
