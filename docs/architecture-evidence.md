@@ -131,7 +131,12 @@ packages.${system}.public-api-evidence = ciLib.mkPublicApiEvidence {
 The capsule `review.md` lists named relationships in public free functions,
 reachable public trait functions, public struct fields, and public enum variant
 fields, with source declaration locations. Payload-free variants are included
-as declarations. Trait implementations and inherent methods are not traversed. The JSON files
+as declarations. Public inherent functions on reachable structs and enums are
+identified by their complete supported impl target and name, so specialized
+implementations do not collapse into one declaration. Trait implementations
+are not traversed. Unsupported impl target forms (e.g. const generic arguments)
+are omitted and counted in the report. Generic parameter renaming may change
+the displayed identity; impl bounds are not captured. The JSON files
 preserve canonical snapshots, the diff and separate source locations. Local
 re-exports lead to the underlying canonical compiler definition; the displayed
 definition path is not a consumer import path. Alias-only changes and ambiguous
@@ -143,7 +148,7 @@ guessed. Snapshot schema 3 includes this additional evidence and must be
 compared with a fresh schema 3 baseline.
 
 No prose or function bodies enter the graph. This is not API compatibility
-checking: inherent methods, trait implementations, external re-exports,
+checking: trait implementations, external re-exports,
 attributes, and generic/trait bounds are outside scope. Cargo feature consistency is the caller's
 responsibility; the renderer compares the supplied scope and recorded target
 profile. Compare the same workspace revision selection and locked inputs, not
