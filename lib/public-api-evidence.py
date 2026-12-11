@@ -193,13 +193,21 @@ def capture(raw, scope):
         row = {"item": name, "kind": kind, "types": references}
         if kind == "field" and (shape := field_shape(positions[0][1], paths)) is not None:
             row["typeShape"] = shape
+        if kind == "function":
+            shapes = []
+            for where, ty in positions:
+                shape = "()" if ty is None else field_shape(ty, paths)
+                if shape is not None:
+                    shapes.append({"position": where, "shape": shape})
+            if shapes:
+                row["typeShapes"] = shapes
         items.append(row)
         if span := span_of(item):
             witnesses[name] = span
     target = raw["target"]
     target_profile = {"triple": target["triple"],
                       "features": sorted(f["name"] for f in target["target_features"] if f["globally_enabled"])}
-    graph = {"schema": 2, "rustdocFormat": raw["format_version"], "crate": crate,
+    graph = {"schema": 3, "rustdocFormat": raw["format_version"], "crate": crate,
              "scope": scope, "target": target_profile, "unresolved": missing,
              "items": sorted(items, key=lambda x: x["item"])}
     return graph, witnesses
@@ -220,6 +228,9 @@ def compare(before, after):
                    "before": old.get("types", []), "after": new.get("types", [])}
             if "typeShape" in old or "typeShape" in new:
                 row["fieldShape"] = {"before": old.get("typeShape"), "after": new.get("typeShape")}
+            if "typeShapes" in old or "typeShapes" in new:
+                row["functionShapes"] = {"before": old.get("typeShapes", []),
+                                         "after": new.get("typeShapes", [])}
             rows.append(row)
     return rows
 
@@ -230,7 +241,7 @@ def review(before, after, before_locations, after_locations):
              f"Public declarations observed: {len(before['items'])} → {len(after['items'])}. "
              f"Changed entries: {len(rows)}. Unresolved type occurrences: "
              f"{before['unresolved']} → {after['unresolved']}.", "",
-             "Shows named types and primitives in public free functions and struct fields. "
+             "Shows named types, primitives and supported type shapes in public free functions and struct fields. "
              "Local re-exports lead to definitions; alias-only changes are not tracked. "
              "Locations identify declarations. Methods, external re-exports, enum fields, "
              "trait/generic bounds, attributes and bodies are outside scope. "
@@ -248,6 +259,10 @@ def review(before, after, before_locations, after_locations):
             text = f"field type: `{shape}`" if shape else "; ".join(
                 f"{e['position']}: `{e['type']}`" for e in row[k])
             lines.append(f"- {k.title()}: {text or 'no named types in covered positions'}")
+            shapes = row.get("functionShapes", {}).get(k, [])
+            if shapes:
+                lines.append("  - Type shapes: " + "; ".join(
+                    f"{entry['position']}: `{entry['shape']}`" for entry in shapes))
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"
 
