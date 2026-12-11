@@ -177,6 +177,49 @@ class PublicApi(unittest.TestCase):
         self.assertEqual(graph["items"][0]["typeShapes"], [
             {"position": "return", "shape": "()"}])
 
+    def test_trait_functions_inherit_visibility_from_reachable_trait(self):
+        raw = fixture()
+        raw["index"]["0"]["inner"]["module"]["items"].extend([4, 6])
+        signature = {"sig": {"inputs": [], "output": {"resolved_path": {"id": 3}}}}
+        raw["index"]["4"] = item("Provider", {"trait": {"items": [5]}})
+        raw["index"]["5"] = item("get", {"function": signature}, "default", line=20)
+        raw["index"]["6"] = item("Hidden", {"trait": {"items": [7]}}, "crate")
+        raw["index"]["7"] = item("get", {"function": signature}, "default")
+        raw["paths"].update({"4": {"crate_id": 0, "path": ["example", "Provider"]},
+                             "6": {"crate_id": 0, "path": ["example", "Hidden"]}})
+        graph, locations = api.capture(raw, "default")
+        methods = [x for x in graph["items"] if x["kind"] == "trait function"]
+        self.assertEqual(methods, [{"item": "example::Provider::get", "kind": "trait function",
+                                    "types": [{"position": "return", "type": "other::Tool"}],
+                                    "typeShapes": [{"position": "return", "shape": "other::Tool"}]}])
+        self.assertEqual(locations["example::Provider::get"]["line"], 20)
+
+    def test_enum_payloads_and_empty_variants(self):
+        raw = fixture()
+        raw["index"]["0"]["inner"]["module"]["items"].append(4)
+        raw["paths"]["4"] = {"crate_id": 0, "path": ["example", "Event"]}
+        raw["index"].update({
+            "4": item("Event", {"enum": {"variants": [5, 6, 8]}}),
+            "5": item("Empty", {"variant": {"kind": "plain"}}, "default"),
+            "6": item("Tuple", {"variant": {"kind": {"tuple": [None, 7]}}}, "default"),
+            "7": item("1", {"struct_field": {"resolved_path": {"id": 3}}}, "default"),
+            "8": item("Record", {"variant": {"kind": {"struct": {"fields": [9]}}}}, "default"),
+            "9": item("value", {"struct_field": {"primitive": "u32"}}, "default"),
+        })
+        a, locations = api.capture(raw, "default")
+        variants = [x["item"] for x in a["items"] if x["kind"] == "variant"]
+        self.assertEqual(variants, ["example::Event::Empty", "example::Event::Record", "example::Event::Tuple"])
+        fields = [x for x in a["items"] if x["kind"] == "field"]
+        self.assertEqual([(x["item"], x["typeShape"]) for x in fields],
+                         [("example::Event::Record::value", "u32"),
+                          ("example::Event::Tuple::1", "other::Tool")])
+        raw["index"]["9"]["inner"]["struct_field"] = {"primitive": "u64"}
+        b, new_locations = api.capture(raw, "default")
+        [change] = api.compare(a, b)
+        self.assertEqual(change["item"], "example::Event::Record::value")
+        self.assertEqual(change["fieldShape"], {"before": "u32", "after": "u64"})
+        self.assertIn("Changed field", api.review(a, b, locations, new_locations))
+
     def test_location_must_remain_inside_source_tree(self):
         raw = fixture()
         for filename in ("/tmp/private/src.rs", "../other/src.rs"):
