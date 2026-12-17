@@ -60,6 +60,10 @@ let
         pullRequestJobs = github.pullRequestJobs or null;
         prImpact = github.prImpact or null;
         clean = github.clean or true;
+        runDrafts = github.runDrafts or false;
+        pullRequestPaths = github.pullRequestPaths or [ ];
+        jobOptions = github.jobOptions or { };
+        locked = github.locked or false;
       }
     else
       null;

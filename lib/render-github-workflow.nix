@@ -14,6 +14,11 @@
   pullRequestJobs ? null,
   prImpact ? null,
   clean ? true,
+  runDrafts ? false,
+  pullRequestPaths ? [ ],
+  jobOptions ? { },
+  locked ? false,
+  uploadArtifactAction ? "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
 }:
 let
   inherit (builtins)
@@ -44,6 +49,15 @@ let
   jobIds = map (job: job.id) jobs;
   nixCacheEnabled = nixCache != null && (nixCache.enable or false);
   nixCacheJobs = if nixCache == null then [ ] else nixCache.jobs or [ ];
+  draftCondition = if runDrafts then "true" else "github.event.pull_request.draft == false";
+  safePath = path: isString path && match "[A-Za-z0-9_./*?+-]+" path != null && match "/.*" path == null && !(elem ".." (builtins.filter isString (builtins.split "/" path)));
+  optionsValid =
+    isBool runDrafts && isBool locked && isList pullRequestPaths && builtins.all safePath pullRequestPaths
+    && isAttrs jobOptions && builtins.all (id: elem id jobIds) (attrNames jobOptions)
+    && builtins.all (opts: isAttrs opts
+      && builtins.all (key: elem key [ "runnerProfile" "artifacts" ]) (attrNames opts)
+      && elem (opts.runnerProfile or "default") [ "default" "ubuntu-kvm" ]
+      && isList (opts.artifacts or [ ]) && builtins.all safePath (opts.artifacts or [ ])) (builtins.attrValues jobOptions);
   impactEnabled = prImpact != null && (prImpact.enable or false);
   impactedJobs = filter (job: (job.impact or null) != null && (pullRequestJobs == null || elem job.id pullRequestJobs)) jobs;
   impactConfig = {
@@ -237,7 +251,7 @@ let
           job = job.id;
         };
       };
-      runCommand = "printf '%s\\n' ${shellQuote invocation} | nix run --quiet .#${scopedOutput} -- invoke";
+      runCommand = "printf '%s\\n' ${shellQuote invocation} | nix run --quiet ${if locked then "--no-update-lock-file --no-write-lock-file " else ""}.#${scopedOutput} -- invoke";
     in
     [ "      - name: ${yaml command.name}" ]
     ++ renderEnvLines job.env
@@ -262,7 +276,7 @@ let
     else
       [
         "  impact:"
-        "    if: github.event_name == 'pull_request' && github.event.pull_request.draft == false"
+        "    if: github.event_name == 'pull_request' && ${draftCondition}"
         "    name: Dependency impact plan"
         "    runs-on: ubuntu-latest"
         "    outputs:"
@@ -288,6 +302,29 @@ let
         ""
       ];
 
+  renderPreparation = job:
+    if ((jobOptions.${job.id} or { }).runnerProfile or "default") != "ubuntu-kvm" then [ ] else [
+      "      - name: Prepare runner and KVM"
+      "        run: |"
+      "          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc"
+      "          sudo apt-get update"
+      "          sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf gdisk"
+      "          test -e /dev/kvm"
+      "          sudo chmod a+rw /dev/kvm"
+      "          df -h /"
+      ""
+    ];
+  renderArtifacts = job:
+    let paths = (jobOptions.${job.id} or { }).artifacts or [ ]; in
+    if paths == [ ] then [ ] else [
+      "      - name: Upload diagnostics"
+      "        if: always()"
+      "        uses: ${uploadArtifactAction} # v4"
+      "        with:"
+      "          name: ${yaml (job.id + "-diagnostics")}"
+      "          path: |"
+    ] ++ map (path: "            ${path}") paths ++ [ "          if-no-files-found: ignore" "" ];
+
   renderJobLines =
     job:
     let
@@ -298,9 +335,9 @@ let
     [
       "  ${job.id}:"
       (if affected then
-        "    if: always() && (github.event_name != 'pull_request' && ${baseReady} || (github.event_name == 'pull_request' && github.event.pull_request.draft == false && needs.impact.result == 'success' && ${baseReady} && fromJSON(needs.impact.outputs.jobs || '{}')['${job.id}'] == true))"
+        "    if: always() && (github.event_name != 'pull_request' && ${baseReady} || (github.event_name == 'pull_request' && ${draftCondition} && needs.impact.result == 'success' && ${baseReady} && fromJSON(needs.impact.outputs.jobs || '{}')['${job.id}'] == true))"
       else if pullRequestJobs == null || elem job.id pullRequestJobs then
-        "    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false"
+        "    if: github.event_name != 'pull_request' || ${draftCondition}"
       else
         "    if: github.event_name != 'pull_request'")
       "    name: ${yaml job.name}"
@@ -319,6 +356,7 @@ let
       "    steps:"
       "      - uses: ${checkoutAction} # v5"
       ""
+    ] ++ renderPreparation job ++ [
       "      - uses: ${installNixAction} # v31"
       "        with:"
       "          github_access_token: \${{ secrets.GITHUB_TOKEN }}"
@@ -333,6 +371,7 @@ let
     ++ concatLists (map (renderStepLines job) job.commands)
     ++ (if clean then renderCleanLines else [ ])
     ++ renderCacheSaveLines (job.cache or null)
+    ++ renderArtifacts job
     ++ [ "" ];
 
   gateNeedLines = (if impactEnabled then [ "      - impact" ] else [ ]) ++ map (id: "      - ${id}") jobIds;
@@ -355,6 +394,7 @@ let
     ""
     "on:"
     "  pull_request:"
+  ] ++ (if pullRequestPaths == [ ] then [ ] else [ "    paths:" ] ++ map (path: "      - ${yaml path}") pullRequestPaths) ++ [
     "  push:"
     "    branches:"
     "      - ${yaml mainBranch}"
@@ -373,7 +413,7 @@ let
   ++ concatLists (map renderJobLines jobs)
   ++ [
     "  checks:"
-    "    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)"
+    "    if: always() && (github.event_name != 'pull_request' || ${draftCondition})"
     "    name: ${yaml gateName}"
     "    needs:"
   ]
@@ -387,6 +427,7 @@ let
   ]
   ++ gateTestLines;
 in
+assert optionsValid || fail "invalid GitHub job options, paths, or boolean policy";
 assert nixCacheValid;
 assert pullRequestJobsValid;
 assert impactValid;
