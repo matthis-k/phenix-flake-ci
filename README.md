@@ -269,6 +269,18 @@ When `ci.github.enable = true`, the workflow is generated from the maintenance g
 
 Consumers should commit the generated workflow and keep it synchronized with the Nix declaration.
 
+### Runner preparation and diagnostic artifacts
+
+For host-side product tests, use a typed job policy rather than shell setup in
+every consumer. `ci.github.jobOptions.<stage>` supports
+`runnerProfile = "ubuntu-kvm"` (disk preparation, QEMU/OVMF/GPT tooling,
+required KVM access before Nix/cache setup) and `artifacts = [ "results/*.log" ];`
+(always upload diagnostics). Set `runDrafts = true` to test draft PRs,
+`pullRequestPaths` to opt into path filters, and `locked = true` to disallow
+lock updates in generated command invocations. These options are opt-in.
+Use path filters only for non-required workflows where a skipped workflow
+cannot block branch protection. Never include secret-bearing files in artifacts.
+
 ## Flake-aware Nix checks roadmap
 
 [Flake-aware CI roadmap](docs/flake-aware-ci-roadmap.md) describes the proposed
