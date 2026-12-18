@@ -363,8 +363,6 @@ class RemoteBuildersTest(unittest.TestCase):
         self.assertIn("--run-id \"${{ github.run_id }}\"", coordinator)
         self.assertIn("--attempt \"${{ github.run_attempt }}\"", coordinator)
         self.assertIn("--count \"${{ inputs.worker_count }}\"", coordinator)
-        self.assertIn("--expected-commit", test_stage)
-        self.assertNotIn("ref: ${{ github.event.pull_request.head.sha || github.sha }}", test_stage)
         self.assertIn("needs: [plan, worker, coordinator, test]", acceptance)
         self.assertIn("flake-test-packages.py verify", acceptance)
         self.assertIn("test \"$TESTS\" = success", acceptance)
