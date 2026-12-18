@@ -1,6 +1,6 @@
 """Small, source-only review signals. Never execute consumer code."""
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import PurePosixPath
 import re
@@ -91,10 +91,47 @@ def rust(source, counts):
 # brace, e.g. a handler or nested visual item, opens a separate scope.
 QML_SCOPE = re.compile(
     r"(?P<open>(?:\b(?P<type>[\w.]+)\s*)?\{)|(?P<close>\})|"
+    r"(?P<parent>(?<=[{;}\n])\s*parent\s*:)|"
     r"(?P<anchor>\banchors\.(?:fill|centerIn|left|right|top|bottom|horizontalCenter|verticalCenter|baseline))"
     r"\s*:(?!\s*(?:undefined|null)\b)"
 )
 LAYOUTS = ("RowLayout", "ColumnLayout", "GridLayout", "StackLayout")
+
+
+@dataclass
+class Scope:
+    type_name: str | None
+    explicit_parent: bool = False
+    anchors: list[re.Match] = field(default_factory=list)
+
+
+def geometry(text, layouts):
+    # A parent binding can occur before or after an anchor, and nested items
+    # have their own visual parents. Decide when the child scope closes.
+    stack = []
+    for match in QML_SCOPE.finditer(text):
+        if match["open"]:
+            stack.append(Scope(match["type"]))
+        elif match["close"]:
+            if not stack:
+                continue
+            child = stack.pop()
+            if not child.type_name or not stack or stack[-1].type_name not in layouts:
+                continue
+            for anchor in child.anchors:
+                key = ".".join([stack[-1].type_name, child.type_name, anchor["anchor"]])
+                line = line_at(text, anchor.start())
+                if child.explicit_parent:
+                    yield Finding("Q3.parent", line,
+                                  "Check the visual parent before judging " + anchor["anchor"] + ".",
+                                  key, "review")
+                else:
+                    yield Finding("Q3.geometry", line,
+                                  "Check " + anchor["anchor"] + " on a direct layout child.", key)
+        elif stack and match["parent"]:
+            stack[-1].explicit_parent = True
+        elif stack and match["anchor"]:
+            stack[-1].anchors.append(match)
 
 
 def qml(path, source, counts, policy):
@@ -123,17 +160,7 @@ def qml(path, source, counts, policy):
             ):
                 yield Finding("Q5.import", line_at(text, match.start()),
                               "Shared control imports host module " + module + ".", module)
-    stack = []
-    for match in QML_SCOPE.finditer(text):
-        if match["open"]:
-            stack.append(match["type"])
-        elif match["close"]:
-            if stack:
-                stack.pop()
-        elif len(stack) >= 2 and stack[-2] in layouts and stack[-1]:
-            key = ".".join([stack[-2], stack[-1], match["anchor"]])
-            yield Finding("Q3.geometry", line_at(text, match.start()),
-                          "Check " + match["anchor"] + " on a direct layout child.", key)
+    yield from geometry(text, layouts)
 
 
 def cargo(source, counts, policy, inherited):
