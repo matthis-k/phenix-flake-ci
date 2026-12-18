@@ -74,6 +74,25 @@ L.RowLayout {
         self.assertEqual(rules("A.qml", source.replace("undefined", "parent")),
                          [("Q3.geometry", "critical")])
 
+    def test_explicit_visual_parent_is_a_hint_in_either_order(self):
+        for properties in ("parent: wide ? header : slot; anchors.fill: parent",
+                           "anchors.fill: parent; parent: slot"):
+            src = "import QtQuick.Layouts\nRowLayout { Editor { " + properties + " } }"
+            self.assertEqual(rules("Form.qml", src), [("Q3.parent", "review")])
+
+    def test_nested_or_commented_parent_cannot_downgrade_a_warning(self):
+        src = """import QtQuick.Layouts
+RowLayout {
+    Item { parent: slot }
+    Item {
+        Item { parent: other }
+        // parent: slot
+        property Item view: wide ? parent : other
+        anchors.fill: parent
+    }
+}"""
+        self.assertEqual(rules("Form.qml", src), [("Q3.geometry", "critical")])
+
     def test_imports_are_scoped(self):
         policy = {"imports": {"Phenix/*": ["Quickshell"]}}
         src = "import Quickshell.Io\nItem {}"
