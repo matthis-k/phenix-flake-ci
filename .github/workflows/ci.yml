@@ -28,6 +28,13 @@ jobs:
             experimental-features = nix-command flakes
             accept-flake-config = true
 
+      - name: Test advisory report behavior
+        run: |
+          python3 -m venv "$RUNNER_TEMP/quality-tools"
+          python="$RUNNER_TEMP/quality-tools/bin/python"
+          "$python" -m pip install --only-binary=:all: --no-deps --require-hashes -r quality/requirements.txt
+          "$python" quality/test_report.py -v
+
       - name: Test declarative assertions and negative cases
         run: python3 lib/test-test-runner.py -v
 

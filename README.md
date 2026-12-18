@@ -467,3 +467,9 @@ credential policy, local execution and verification.
 For a non-blocking dependency snapshot and a readable before/after diff, see
 [architecture evidence](docs/architecture-evidence.md). This utility is opt-in and
 does not change planning, required checks, or repository policy.
+
+## Advisory code quality
+
+The [quality action](quality/README.md) compares Rust, Cargo and Qt QML sources.
+It produces an artifact and a short job summary outside the required suite graph.
+The existing architecture tools remain available for deeper review.

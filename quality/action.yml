@@ -1,0 +1,59 @@
+name: Phenix code quality
+description: Emit non-blocking Rust and QML review evidence from tracked Git blobs
+runs:
+  using: composite
+  steps:
+    - name: Check out the selected tree and its first parent
+      id: checkout
+      continue-on-error: true
+      uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+      with:
+        fetch-depth: 2
+        persist-credentials: false
+
+    - name: Compare source evidence
+      id: scan
+      if: steps.checkout.outcome == 'success'
+      continue-on-error: true
+      shell: bash
+      run: |
+        set -euo pipefail
+        venv="$RUNNER_TEMP/quality-tools"
+        python3 -I -m venv "$venv"
+        "$venv/bin/python" -I -m pip install --disable-pip-version-check --no-deps \
+          --only-binary=:all: --require-hashes -r "$GITHUB_ACTION_PATH/requirements.txt"
+        args=()
+        if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
+          args=(--base HEAD^1)
+        fi
+        "$venv/bin/python" "$GITHUB_ACTION_PATH/report.py" --github \
+          --out "$RUNNER_TEMP/code-quality" "${args[@]}"
+
+    - name: Summarize coverage
+      if: always()
+      shell: bash
+      env:
+        OUTCOME: ${{ steps.scan.outcome }}
+      run: |
+        set -eu
+        out="$RUNNER_TEMP/code-quality"
+        if [[ "$OUTCOME" != success ]]; then
+          echo "::notice::Advisory analysis incomplete. Inspect the quality job."
+        fi
+        if [[ ! -s "$out/summary.md" ]]; then
+          mkdir -p "$out"
+          echo '{"schema":1,"status":"incomplete","problems":[{"error":"analysis unavailable"}]}' > "$out/report.json"
+          echo '## Code quality · INCOMPLETE' > "$out/report.md"
+          echo 'Analysis was unavailable. Check the job log.' >> "$out/report.md"
+          cp "$out/report.md" "$out/summary.md"
+        fi
+        cat "$out/summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Upload code quality report
+      if: always()
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      with:
+        name: code-quality
+        path: ${{ runner.temp }}/code-quality/
+        if-no-files-found: warn
+        retention-days: 14
