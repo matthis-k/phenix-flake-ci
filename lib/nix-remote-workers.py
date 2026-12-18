@@ -5,16 +5,18 @@ This is transport/provisioning only. Nix remains the single derivation scheduler
 Worker names are isolated by workflow run, attempt and pool size.
 """
 import argparse
+import ipaddress
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import time
 
 SYSTEMS = {"x86_64-linux", "aarch64-linux"}
+TAILNET_V4 = ipaddress.IPv4Network("100.64.0.0/10")
 COMPLETION = "/tmp/phenix-flake-ci-finished"
+STARTED = "/tmp/phenix-flake-ci-started"
 # GitHub's non-interactive SSH shells do not source /etc/profile.d/nix.sh.
 # Use the absolute executable installed by cachix/install-nix-action.
 REMOTE_DAEMON = "/nix/var/nix/profiles/default/bin/nix-daemon"
@@ -60,15 +62,30 @@ def hostname(args):
     print(f"hostname={worker_name(args.run_id, args.attempt, args.count, args.index)}")
 
 
+def tailnet_ipv4(value):
+    if not isinstance(value, str):
+        return False
+    try:
+        return ipaddress.IPv4Address(value) in TAILNET_V4
+    except ipaddress.AddressValueError:
+        return False
+
+
 def peers(status):
     result = {}
-    for peer in status.get("Peer", {}).values():
+    # Tailscale can report "Peer": null immediately after a successful
+    # tailscale up, before its first peer snapshot has arrived. This is a
+    # normal not-yet-ready state, not a failed authentication attempt.
+    table = status.get("Peer") if isinstance(status, dict) else None
+    if not isinstance(table, dict):
+        return result
+    for peer in table.values():
         if not isinstance(peer, dict):
             continue
         name = peer.get("HostName")
         ips = peer.get("TailscaleIPs")
         if isinstance(name, str) and isinstance(ips, list):
-            ipv4 = next((ip for ip in ips if re.fullmatch(r"100\.\d{1,3}\.\d{1,3}\.\d{1,3}", ip)), None)
+            ipv4 = next((ip for ip in ips if tailnet_ipv4(ip)), None)
             if ipv4:
                 result[name] = ipv4
     return result
@@ -96,8 +113,22 @@ def discover(args):
     ready = {}
     discovered = {}
     last_errors = {}
+    last_status_error = None
     while time.monotonic() < end and len(ready) < count:
-        status = json.loads(invoke("tailscale", "status", "--json").stdout)
+        try:
+            status = json.loads(invoke("tailscale", "status", "--json").stdout)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired,
+                json.JSONDecodeError) as error:
+            # The daemon may still be starting after tailscale up succeeds.
+            # Stay within the existing discovery deadline, without accepting
+            # unauthenticated builders or terminating healthy worker jobs.
+            reason = f"{type(error).__name__}: {error}"[:400]
+            if reason != last_status_error:
+                print(f"Tailscale peer inventory not ready: {reason}", flush=True)
+                last_status_error = reason
+            time.sleep(4)
+            continue
+        last_status_error = None
         present = peers(status)
         candidates = {name: present[name] for name in names if name in present}
         discovered.update(candidates)
@@ -122,6 +153,15 @@ def discover(args):
                 if last_errors.get(name) != reason:
                     print(f"Nix ssh-ng probe failed for {name}: {reason}", flush=True)
                     last_errors[name] = reason
+                continue
+            # Mark the worker as claimed only after proving both the Nix
+            # remote-store protocol and its authenticated SSH control path.
+            # Unclaimed workers self-retire after the bounded startup grace.
+            try:
+                invoke("sudo", "ssh", f"runner@{ip}", "touch", STARTED,
+                       timeout=12)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+                print(f"Worker startup lease failed for {name}: {exc}", flush=True)
                 continue
             ready[name] = ip
             print(f"Builder ready: {name}", flush=True)
@@ -169,25 +209,56 @@ def build(args):
 
 def stop(args):
     path = Path(args.hosts)
-    if not path.exists():
-        return
-    hosts = json.loads(path.read_text())
+    hosts = json.loads(path.read_text()) if path.exists() else {}
+    if not isinstance(hosts, dict):
+        raise ValueError("invalid remote worker host inventory")
+
+    count = getattr(args, "count", None)
+    expected = (set(worker_name(args.run_id, args.attempt, count, i)
+                    for i in range(1, count + 1)) if count else set())
+    # If discovery aborted before persisting a complete host list, the
+    # already-running workers still need releasing. Resolve their exact
+    # run/attempt identities through the current authenticated tailnet.
+    # This is bounded; never issue SSH to unrelated peers.
+    if expected and not expected.issubset(hosts):
+        deadline = time.monotonic() + positive(args.timeout, 1, 180)
+        while time.monotonic() < deadline and not expected.issubset(hosts):
+            try:
+                visible = peers(json.loads(invoke("tailscale", "status",
+                                                 "--json").stdout))
+                hosts.update({name: visible[name] for name in expected
+                              if name in visible})
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired,
+                    json.JSONDecodeError):
+                pass  # transient daemon/bootstrap state; retry below
+            if not expected.issubset(hosts):
+                time.sleep(3)
+
     errors = []
-    for ip in hosts.values():
+    targets = {name: ip for name, ip in hosts.items()
+               if not expected or name in expected}
+    for ip in sorted(set(targets.values())):
         try:
             invoke("sudo", "ssh", f"runner@{ip}", "touch", COMPLETION, timeout=15)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
             errors.append(str(exc))
-    if errors:
-        raise RuntimeError(f"could not release {len(errors)} remote workers")
+    missing = sorted(expected - targets.keys())
+    if missing or errors:
+        raise RuntimeError(f"could not release workers: missing={missing}, "
+                           f"ssh_failures={len(errors)}")
 
 
 def hold(args):
     end = time.monotonic() + positive(args.timeout, 1, 3600)
+    startup_end = time.monotonic() + positive(args.startup_timeout, 1, 900)
+    claimed = False
     while time.monotonic() < end:
         if Path(COMPLETION).is_file():
             print("Remote worker released by coordinator")
             return
+        claimed = claimed or Path(STARTED).is_file()
+        if not claimed and time.monotonic() >= startup_end:
+            raise RuntimeError("unclaimed remote worker startup lease expired")
         time.sleep(4)
     raise RuntimeError("coordinator did not release worker before deadline")
 
@@ -227,9 +298,14 @@ def main():
     b.set_defaults(func=build)
     s = sub.add_parser("stop")
     s.add_argument("--hosts", required=True)
+    s.add_argument("--run-id", type=int)
+    s.add_argument("--attempt", type=int)
+    s.add_argument("--count", type=int)
+    s.add_argument("--timeout", type=int, default=45)
     s.set_defaults(func=stop)
     w = sub.add_parser("hold")
     w.add_argument("--timeout", type=int, default=1800)
+    w.add_argument("--startup-timeout", type=int, default=360)
     w.set_defaults(func=hold)
     args = p.parse_args()
     try:
