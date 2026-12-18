@@ -53,6 +53,11 @@ def line_at(text, pos):
     return text.count("\n", 0, pos) + 1
 
 
+SAFETY_PREFIX = re.compile(
+    r"\s*(?:let\s+(?:mut\s+)?\w+\s*(?::[^;={}]+)?=\s*|return\s+)?"
+)
+
+
 def rust(source, counts):
     text, comments = masked(source, RustLexer())
     counts["Rust files"] += 1
@@ -61,10 +66,11 @@ def rust(source, counts):
     counts["Rust unwrap calls"] += len(re.findall(r"\.\s*unwrap\s*\(", text))
     # A safety note must be an actual comment adjacent to the operation.
     notes = [(a, b) for a, b, comment in comments
-             if re.search(r"\bSAFETY:\s*\S", comment, re.I)]
+             if comment.startswith(("//", "/*")) and re.search(r"\bSAFETY:\s*\S", comment, re.I)]
     for match in re.finditer(r"\bunsafe\s*\{", text):
         counts["Rust unsafe blocks"] += 1
-        if any((b <= match.start() and not text[b:match.start()].strip())
+        # A note may precede the statement containing the operation.
+        if any((b <= match.start() and SAFETY_PREFIX.fullmatch(text, b, match.start()))
                or (a >= match.end() and not text[match.end():a].strip())
                for a, b in notes):
             continue

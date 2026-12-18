@@ -36,6 +36,24 @@ pub unsafe extern "C" fn read(p: *const u8) {
         self.assertCountEqual(rules("src/lib.rs", changed),
                               [("R8.api", "critical"), ("R8.block", "critical")])
 
+    def test_safety_note_before_a_binding_or_return(self):
+        src = """// SAFETY: allocator layout is forwarded unchanged.
+        let ptr = unsafe { System.alloc(layout) };
+        // SAFETY: pointer remains valid until release.
+        let mut result: *mut u8 =
+            unsafe { obtain(ptr) };
+        // SAFETY: this operation consumes the original handle.
+        return unsafe { finish(result) };"""
+        self.assertEqual(rules("src/lib.rs", src), [])
+
+    def test_safety_note_cannot_cross_a_statement_or_come_from_an_attribute(self):
+        src = """// SAFETY: valid for the first operation only.
+        let p = unsafe { read() };
+        let other = unsafe { write(p) };
+        #[doc = "SAFETY: string in an attribute"]
+        unsafe { third() };"""
+        self.assertEqual(rules("src/lib.rs", src), [("R8.block", "critical")] * 2)
+
     def test_ordinary_counts_do_not_emit_findings(self):
         src = 'pub fn f() { let s = ".unwrap()"; x.unwrap(); }'
         findings, counts = analyze("lib.rs", src, {}, {})
