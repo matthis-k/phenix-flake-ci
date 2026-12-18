@@ -37,7 +37,7 @@ never set the exit code. The provider tests verify reporter behavior.
 | --- | --- | --- |
 | S2.dependency | A normal or build dependency matches a prohibited package pattern, including target tables, aliases and root workspace inheritance. | Inspect the declaration and ownership. Development dependencies are excluded. |
 | R8.api | A public unsafe function has no preceding Rustdoc Safety heading. | Document the caller obligations. |
-| R8.block | An unsafe block has no adjacent SAFETY comment with text. | Explain the guarantee at that operation. |
+| R8.block | An unsafe block has no adjacent SAFETY comment with text. Notes can also precede a simple let binding or return. | Explain the guarantee at that operation. |
 | Q3.geometry | A direct child of an imported Qt Quick layout sets an anchor. | Check who manages that item. |
 | Q5.import | A file imports a prohibited module or submodule. | Move host behavior to a consumer. |
 | Q2.write | A simple signal handler assigns a property name that is also bound to a member in the file. | Check object identity and binding intent. This hint never emits a warning. |
