@@ -130,38 +130,92 @@ def public_members(index, paths, root_id, crate_id):
                 continue
             if "module" in item["inner"]:
                 pending.append(ident)
-            elif meta and meta["crate_id"] == crate_id and ("function" in item["inner"] or "struct" in item["inner"]):
+            elif meta and meta["crate_id"] == crate_id and any(
+                    kind in item["inner"] for kind in ("function", "struct", "trait", "enum")):
                 members.add(ident)
     return sorted(members, key=lambda x: paths[x]["path"])
 
 
-def declarations(index, paths, members):
+def function_positions(item):
+    signature = item["inner"]["function"]["sig"]
+    return [(f"argument {i + 1}", ty) for i, (_, ty) in enumerate(signature["inputs"])] + [
+        ("return", signature["output"])]
+
+
+def field_declarations(index, name, fields, tuple_fields, inherited=False):
+    for slot, field_id in enumerate(fields):
+        if field_id is None:
+            continue
+        field = index[str(field_id)]
+        visibility = field["visibility"]
+        if visibility != "public" and not (inherited and visibility == "default"):
+            continue
+        label = str(slot) if tuple_fields else field["name"]
+        yield ("field", f"{name}::{label}", [("field type", field["inner"]["struct_field"])], field)
+
+
+def inherent_functions(index, paths, owner, impl_ids, coverage):
+    """Retain the complete supported impl target, not just its nominal type."""
+    for impl_id in impl_ids:
+        entry = index[str(impl_id)]
+        impl = entry["inner"]["impl"]
+        if impl["trait"] is not None or impl["is_synthetic"] or impl["blanket_impl"] is not None:
+            continue
+        target = impl["for"]
+        if str(target.get("resolved_path", {}).get("id")) != owner:
+            continue
+        shape = field_shape(target, paths)
+        for child_id in impl["items"]:
+            child = index[str(child_id)]
+            if child["visibility"] != "public" or "function" not in child["inner"]:
+                continue
+            if shape is None:
+                coverage["unsupportedInherentTargets"] += 1
+                continue
+            # Brackets keep method identities separate from fields and variants.
+            yield ("inherent function", f"<{shape}>::{child['name']}",
+                   function_positions(child), child)
+
+
+def declarations(index, paths, members, coverage):
     for ident in members:
         item, meta = index[ident], paths[ident]
         name = "::".join(meta["path"])
         inner = item["inner"]
         if "function" in inner:
-            signature = inner["function"]["sig"]
-            positions = [(f"argument {i + 1}", x[1]) for i, x in enumerate(signature["inputs"])]
-            positions.append(("return", signature["output"]))
-            yield ("function", name, positions, item)
-            continue
-        kind = inner["struct"]["kind"]
-        if kind == "unit":
-            continue
-        if "plain" in kind:
-            fields = kind["plain"]["fields"]
-        else:
-            fields = kind["tuple"]
-        # Null tuple slots are private holes. Preserve declared positions.
-        for slot, field_id in enumerate(fields):
-            if field_id is None:
+            yield ("function", name, function_positions(item), item)
+        elif "trait" in inner:
+            # Associated functions inherit the visibility of the reachable trait.
+            # Do not traverse implementations or inherited supertrait items here.
+            for child_id in inner["trait"]["items"]:
+                child = index[str(child_id)]
+                if "function" in child["inner"] and child["visibility"] in ("default", "public"):
+                    yield ("trait function", f"{name}::{child['name']}", function_positions(child), child)
+        elif "enum" in inner:
+            yield from inherent_functions(index, paths, ident, inner["enum"].get("impls", []), coverage)
+            for variant_id in inner["enum"]["variants"]:
+                variant = index[str(variant_id)]
+                if variant["visibility"] not in ("default", "public"):
+                    continue
+                variant_name = f"{name}::{variant['name']}"
+                kind = variant["inner"]["variant"]["kind"]
+                # Preserve even payload-free variant declarations.
+                yield ("variant", variant_name, [], variant)
+                if kind == "plain":
+                    continue
+                if "struct" in kind:
+                    yield from field_declarations(index, variant_name, kind["struct"]["fields"], False, True)
+                else:
+                    yield from field_declarations(index, variant_name, kind["tuple"], True, True)
+        elif "struct" in inner:
+            yield from inherent_functions(index, paths, ident, inner["struct"].get("impls", []), coverage)
+            kind = inner["struct"]["kind"]
+            if kind == "unit":
                 continue
-            field = index[str(field_id)]
-            if field["visibility"] != "public":
-                continue
-            label = str(slot) if "tuple" in kind else field["name"]
-            yield ("field", f"{name}::{label}", [("field type", field["inner"]["struct_field"])], field)
+            if "plain" in kind:
+                yield from field_declarations(index, name, kind["plain"]["fields"], False)
+            else:
+                yield from field_declarations(index, name, kind["tuple"], True)
 
 
 def capture(raw, scope):
@@ -175,7 +229,9 @@ def capture(raw, scope):
     crate_id, crate = root["crate_id"], root["name"]
     items, witnesses, missing = [], {}, 0
     identities = set()
-    for kind, name, positions, item in declarations(index, paths, public_members(index, paths, root_id, crate_id)):
+    coverage = {"unsupportedInherentTargets": 0}
+    members = public_members(index, paths, root_id, crate_id)
+    for kind, name, positions, item in declarations(index, paths, members, coverage):
         if name in identities:
             raise ValueError(f"duplicate public declaration identity: {name}")
         identities.add(name)
@@ -193,14 +249,22 @@ def capture(raw, scope):
         row = {"item": name, "kind": kind, "types": references}
         if kind == "field" and (shape := field_shape(positions[0][1], paths)) is not None:
             row["typeShape"] = shape
+        if kind in ("function", "trait function", "inherent function"):
+            shapes = []
+            for where, ty in positions:
+                shape = "()" if ty is None else field_shape(ty, paths)
+                if shape is not None:
+                    shapes.append({"position": where, "shape": shape})
+            if shapes:
+                row["typeShapes"] = shapes
         items.append(row)
         if span := span_of(item):
             witnesses[name] = span
     target = raw["target"]
     target_profile = {"triple": target["triple"],
                       "features": sorted(f["name"] for f in target["target_features"] if f["globally_enabled"])}
-    graph = {"schema": 2, "rustdocFormat": raw["format_version"], "crate": crate,
-             "scope": scope, "target": target_profile, "unresolved": missing,
+    graph = {"schema": 3, "rustdocFormat": raw["format_version"], "crate": crate,
+             "scope": scope, "target": target_profile, "unresolved": missing, "coverage": coverage,
              "items": sorted(items, key=lambda x: x["item"])}
     return graph, witnesses
 
@@ -220,6 +284,9 @@ def compare(before, after):
                    "before": old.get("types", []), "after": new.get("types", [])}
             if "typeShape" in old or "typeShape" in new:
                 row["fieldShape"] = {"before": old.get("typeShape"), "after": new.get("typeShape")}
+            if "typeShapes" in old or "typeShapes" in new:
+                row["functionShapes"] = {"before": old.get("typeShapes", []),
+                                         "after": new.get("typeShapes", [])}
             rows.append(row)
     return rows
 
@@ -230,9 +297,12 @@ def review(before, after, before_locations, after_locations):
              f"Public declarations observed: {len(before['items'])} → {len(after['items'])}. "
              f"Changed entries: {len(rows)}. Unresolved type occurrences: "
              f"{before['unresolved']} → {after['unresolved']}.", "",
-             "Shows named types and primitives in public free functions and struct fields. "
+             f"Public inherent functions omitted due to unsupported impl target shapes: "
+             f"{before['coverage']['unsupportedInherentTargets']} → {after['coverage']['unsupportedInherentTargets']}.", "",
+             "Shows named types, primitives and supported type shapes in public free functions, "
+             "trait functions, inherent functions, and struct and enum variant fields. "
              "Local re-exports lead to definitions; alias-only changes are not tracked. "
-             "Locations identify declarations. Methods, external re-exports, enum fields, "
+             "Locations identify declarations. Trait implementations, external re-exports, "
              "trait/generic bounds, attributes and bodies are outside scope. "
              "An empty report does not mean unchanged behavior or full API compatibility.", ""]
     for row in rows:
@@ -248,6 +318,10 @@ def review(before, after, before_locations, after_locations):
             text = f"field type: `{shape}`" if shape else "; ".join(
                 f"{e['position']}: `{e['type']}`" for e in row[k])
             lines.append(f"- {k.title()}: {text or 'no named types in covered positions'}")
+            shapes = row.get("functionShapes", {}).get(k, [])
+            if shapes:
+                lines.append("  - Type shapes: " + "; ".join(
+                    f"{entry['position']}: `{entry['shape']}`" for entry in shapes))
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"
 
