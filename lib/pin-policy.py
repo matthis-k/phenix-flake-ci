@@ -320,16 +320,18 @@ def check_shared(cfg: Config, lock: Lock, self_repo: str | None) -> list[Finding
             provided.setdefault(key, set()).add(node)
             provided_name.setdefault(key, name)
 
-    independent = set()
+    # An independent input keeps its own dependency graph, so the walk does not
+    # descend into it. The input itself must still be the shared one.
+    independent_keys = set()
     for name in cfg.independent_inputs:
-        for path in ([cfg.shared_input, name], [name]):
-            node = lock.resolve(path)
-            if node is not None:
-                independent.add(node)
+        node = lock.resolve([cfg.shared_input, name])
+        if node is not None and upstream_key(lock.locked(node)):
+            independent_keys.add(upstream_key(lock.locked(node)))
+    independent = {n for n in lock.nodes if upstream_key(lock.locked(n)) in independent_keys}
 
     findings = []
     for node, path in sorted(lock.walk(stop=independent).items(), key=lambda kv: kv[1]):
-        if not path or node in independent:
+        if not path:
             continue
         locked = lock.locked(node)
         key = upstream_key(locked)

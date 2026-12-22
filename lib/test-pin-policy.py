@@ -124,6 +124,16 @@ class SharedInputs(unittest.TestCase):
         self.assertEqual(pp.check_shared(cfg(), lk, "app-x"), [])
         self.assertEqual(len(pp.check_shared(cfg(independentInputs=[]), lk, "app-x")), 1)
 
+    def test_own_copy_of_independent_input_is_flagged_but_not_its_subgraph(self):
+        nodes = pins_nodes() | {
+            "hypr_2": {**gh("Hypr", B, owner="hyprwm"), "inputs": {"nixpkgs": "nixpkgs_3"}},
+            "nixpkgs_3": gh("nixpkgs", D, owner="NixOS"),
+        }
+        lk = lock(nodes, {"app-pins": "app-pins", "hypr": "hypr_2"})
+        [f] = pp.check_shared(cfg(), lk, "app-x")
+        self.assertEqual(f.location, "flake.lock:hypr")
+        self.assertIn('inputs.hypr.follows = "app-pins/hypr"', f.fix)
+
     def test_sibling_repos_are_not_shared_inputs(self):
         nodes = pins_nodes() | {"app-ci_2": gh("app-ci", B)}
         lk = lock(nodes, {"app-pins": "app-pins", "app-ci": "app-ci_2"})
