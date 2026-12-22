@@ -1,0 +1,119 @@
+# Fast-forward a target branch (main) to a verified source-branch (dev) commit.
+# Call it from a manually triggered workflow in the consumer; see docs/lifecycle.md.
+name: Promote
+
+on:
+  workflow_call:
+    inputs:
+      commit:
+        description: Source-branch commit to promote
+        required: true
+        type: string
+      library_ref:
+        description: phenix-flake-ci revision providing the promotion scripts; use the same SHA as in `uses:`
+        required: true
+        type: string
+      source:
+        description: Branch the commit must be on
+        default: dev
+        type: string
+      target:
+        description: Branch to fast-forward
+        default: main
+        type: string
+      pin_policy_command:
+        description: Maintenance command path that runs the pin check
+        default: check pin-policy
+        type: string
+      pin_policy_checks:
+        description: Space-separated pin checks that must pass for the target branch; empty skips the pin check
+        default: branch
+        type: string
+      maintenance_output:
+        description: Flake app exposing the maintenance commands
+        default: phenix-maintenance
+        type: string
+      dry_run:
+        description: Verify only; do not push
+        default: false
+        type: boolean
+    secrets:
+      promotion_token:
+        description: Token allowed to update the target branch under its ruleset
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: promote-${{ github.repository }}-${{ inputs.target }}
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: Promote to ${{ inputs.target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          ref: ${{ inputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          repository: matthis-k/phenix-flake-ci
+          ref: ${{ inputs.library_ref }}
+          path: .phenix-flake-ci
+          persist-credentials: false
+
+      - uses: cachix/install-nix-action@a49548c11d9846ad46ecc0115273879b045f001c # v31
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            accept-flake-config = true
+
+      - name: Verify branch, ancestry and check evidence
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ inputs.commit }}
+          SOURCE: ${{ inputs.source }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          python3 -B .phenix-flake-ci/lib/promote.py --commit "$COMMIT" --source "$SOURCE" --target "$TARGET" >> "$GITHUB_OUTPUT"
+          rm -rf .phenix-flake-ci
+
+      - name: Pins satisfy the target branch rules
+        if: steps.verify.outputs.promote != '' && inputs.pin_policy_checks != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.target }}
+          COMMAND: ${{ inputs.pin_policy_command }}
+          CHECKS: ${{ inputs.pin_policy_checks }}
+          OUTPUT: ${{ inputs.maintenance_output }}
+        run: |
+          set -euo pipefail
+          read -r -a command <<< "$COMMAND"
+          only=()
+          for check in $CHECKS; do only+=(--only "$check"); done
+          nix run --quiet ".#$OUTPUT" -- "${command[@]}" --base "$TARGET" --mode enforce "${only[@]}"
+
+      - name: Fast-forward ${{ inputs.target }}
+        if: steps.verify.outputs.promote != '' && !inputs.dry_run
+        env:
+          TOKEN: ${{ secrets.promotion_token }}
+          SHA: ${{ steps.verify.outputs.promote }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TOKEN" ]; then
+            echo "::error::promotion_token is not set; it must be allowed to update $TARGET"
+            exit 1
+          fi
+          # A plain push is fast-forward only; the target's ruleset also blocks force pushes.
+          git push "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "${SHA}:refs/heads/${TARGET}"
+          echo "${TARGET} -> ${SHA}" >> "$GITHUB_STEP_SUMMARY"

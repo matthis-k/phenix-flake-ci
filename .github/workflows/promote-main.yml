@@ -1,0 +1,29 @@
+# Manually fast-forward main to a verified dev commit. See docs/lifecycle.md.
+name: Promote to main
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: dev commit to promote
+        required: true
+        type: string
+      dry_run:
+        description: Verify only; do not push
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  promote:
+    uses: ./.github/workflows/promote.yml
+    with:
+      commit: ${{ inputs.commit }}
+      library_ref: ${{ github.sha }}
+      # This repository pins no sibling repositories.
+      pin_policy_checks: ""
+      dry_run: ${{ inputs.dry_run }}
+    secrets:
+      promotion_token: ${{ secrets.PROMOTION_TOKEN }}

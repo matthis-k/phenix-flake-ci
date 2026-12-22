@@ -1,0 +1,41 @@
+{
+  "rulesets": [
+    {
+      "name": "dev-policy",
+      "target": "branch",
+      "enforcement": "active",
+      "conditions": { "ref_name": { "include": ["refs/heads/dev"], "exclude": [] } },
+      "rules": [
+        { "type": "pull_request", "parameters": "inherit" },
+        { "type": "required_status_checks", "parameters": "inherit" },
+        { "type": "non_fast_forward" },
+        { "type": "deletion" }
+      ],
+      "bypass_actors": []
+    },
+    {
+      "name": "main-history",
+      "target": "branch",
+      "enforcement": "active",
+      "conditions": { "ref_name": { "include": ["refs/heads/main"], "exclude": [] } },
+      "rules": [
+        { "type": "non_fast_forward" },
+        { "type": "deletion" }
+      ],
+      "bypass_actors": []
+    },
+    {
+      "name": "main-promotion",
+      "target": "branch",
+      "enforcement": "active",
+      "conditions": { "ref_name": { "include": ["refs/heads/main"], "exclude": [] } },
+      "rules": [
+        { "type": "update", "parameters": { "update_allows_fetch_and_merge": false } }
+      ],
+      "bypass_actors": [
+        { "actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always" }
+      ]
+    }
+  ],
+  "remove": ["promotion-policy"]
+}
