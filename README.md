@@ -4,6 +4,8 @@
 
 `mkCi` defines semantic CI suites. `mkMaintenance` remains the generic command graph for repository-specific validation, fixes, and hooks.
 
+The [branch and pin lifecycle](docs/lifecycle.md) is the shared branch, PR, pin and release policy for Phenix repositories. `mkPinPolicyCommand` checks it, the `promote.yml` workflow fast-forwards `main` and `lib/rulesets.py` proposes the matching GitHub rulesets.
+
 ## Declarative executable tests
 
 Use `ciLib.mkTest` to create a regular Nix `checks.<system>` derivation from a command and its assertions. One process execution can verify exit status, stdout, stderr, JSON fields, and filesystem outcomes. Multiple steps share an isolated workspace. Expected nonzero exits are first-class negative tests.

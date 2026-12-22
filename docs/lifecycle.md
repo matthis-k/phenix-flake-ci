@@ -1,0 +1,139 @@
+# Branch and pin lifecycle
+
+This is the shared policy for every Phenix repository. A repository's own
+`AGENTS.md` adds build commands and local constraints, never other branch rules.
+
+## Rules
+
+| # | Rule | Enforced by |
+| --- | --- | --- |
+| 1 | `dev` changes only through a PR that is up to date and passes CI. | Ruleset on `dev`: PR required, strict required checks, no force push or deletion. |
+| 2 | `main` only fast-forwards to a verified `dev` commit, with the owner's approval, providers before consumers. | [Promotion workflow](#release); `main` rulesets allow no other update. |
+| 3 | Phenix pins match the branch. `main` pins only commits on a provider's `main`. `dev` may pin commits on its `dev` or `main`. | Pin check `branch`, on every PR and again at promotion. |
+| 4 | Shared external inputs come from `phenix-pins`, including any exceptions. | Pin check `shared`. |
+| 5 | A root release has one revision of each Phenix repo, unless an exception is listed with a reason. | Pin check `consistency` in the root. |
+
+Branch names, rebase timing, commit style and draft PRs are guidance. Use
+`feat/`, `fix/`, `chore/`, `docs/` and similar prefixes. Squash topic PRs into
+`dev`. Merge `main` into `dev` with a merge commit, never a squash.
+
+CI runs on PRs and on pushes to `main`, not on pushes to `dev`. The PR run is
+the evidence for a `dev` commit.
+
+## Provider order
+
+1. `phenix-flake-ci`
+2. `phenix-pins`
+3. `phenix-plugins`, `phenix-qt-lib`
+4. `phenix-ai`, `phenix-de`, `phenix-canvas`
+5. `phenix-ai.nvim`, then `phenix-nvim`
+6. `phenix-hosts`
+7. `phenix` (root)
+
+## Update a pin
+
+Land the provider change on `dev` first. Then, in each consumer in provider
+order, open one PR that pins the landed commit:
+
+```sh
+# Flake input without a revision in its URL: lock the exact dev commit.
+nix flake update phenix-pins --override-input phenix-pins github:matthis-k/phenix-pins/<sha>
+# Flake input with a revision in its URL: edit the URL in flake.nix, then
+nix flake update phenix-qt-lib
+```
+
+Also update every other place that names the revision: `rev` in `Cargo.toml`
+plus `Cargo.lock`, `GIT_TAG` in CMake, and `uses: …@<sha>` with any
+`library_ref` in workflows. After bumping `phenix-flake-ci`, regenerate
+generated workflows and hooks from the maintenance declaration and commit them.
+In `phenix-hosts`, edit `modules/inputs.nix` and run `nix run .#write-flake`.
+
+## Release
+
+1. Pick `dev` commits, providers before consumers, root last.
+2. For each repository, the owner runs **Promote to main** (Actions tab) with
+   the commit. It refuses when the commit is not on `dev`, `main` is not its
+   ancestor, the required checks did not pass on the PR that produced it, or a
+   pin is not on its provider's `main` (rule 3).
+3. Promote a consumer only after its providers' `main` contains what it pins.
+
+A consumer's caller workflow:
+
+```yaml
+name: Promote to main
+on:
+  workflow_dispatch:
+    inputs:
+      commit: { description: dev commit to promote, required: true, type: string }
+      dry_run: { description: Verify only, default: false, type: boolean }
+permissions:
+  contents: read
+jobs:
+  promote:
+    uses: matthis-k/phenix-flake-ci/.github/workflows/promote.yml@<sha>
+    with:
+      commit: ${{ inputs.commit }}
+      library_ref: <same sha>
+      dry_run: ${{ inputs.dry_run }}
+      # The root adds: pin_policy_checks: branch consistency
+    secrets:
+      promotion_token: ${{ secrets.PROMOTION_TOKEN }}
+```
+
+`PROMOTION_TOKEN` belongs to an account that may update `main` under its
+ruleset. The ruleset tool below proposes those rulesets.
+
+## Exceptions
+
+- Independent upstream inputs (rule 4) are listed in `phenix-pins` as
+  `lib.independentNixpkgs`, each with a reason in a comment.
+- Differences between Phenix revisions (rule 5) are listed in the root's
+  `pin-exceptions.json`. Each entry names the consumer, provider, full
+  revision, reason and issue link. An entry that no longer matches a pin is
+  reported as unused. Remove it then.
+
+## Pin check
+
+`lib.mkPinPolicyCommand` returns a maintenance command. Add it to the existing
+declaration:
+
+```nix
+commands.check.commands.pin-policy = inputs.phenix-flake-ci.lib.mkPinPolicyCommand {
+  owner = "matthis-k";
+  repoPattern = "^phenix";
+  sharedInput = "phenix-pins";      # null in phenix-pins itself
+  independentInputs = inputs.phenix-pins.lib.independentNixpkgs;
+  mode = "report";                  # "enforce" once the repository is clean
+  # Root only:
+  # checks = [ "branch" "shared" "consistency" ];
+  # exceptionsFile = "pin-exceptions.json";
+};
+```
+
+It runs in its own CI job with network access. The base branch comes from the
+PR, so a PR into `main` gets the `main` rules. Run it locally with
+`nix run .#phenix-maintenance -- check pin-policy --base dev`.
+
+### Fix a finding
+
+| Finding | Fix |
+| --- | --- |
+| `[rule 3] … is not on dev or main` | The pin names an unmerged or rewritten commit. Pin the commit that landed on the provider's `dev`. |
+| `[rule 3] … is not on main` (promotion) | Promote the provider first, or pin a commit already on its `main`. |
+| `[rule 3] could not verify` | Network or rate limit. Rerun; set `GH_TOKEN` locally. |
+| `[rule 4] … does not come from phenix-pins` | Add the `follows` the message names. If the input must differ, list it as independent in `phenix-pins` with a reason. |
+| `[rule 4] … fix it in <repo> first` | The duplicate comes from a sibling. Fix that sibling, then relock it here. |
+| `[rule 5] … pins X, but phenix selects Y` | Update the consumer in provider order, select the consumer's revision in the root, or add an exception with an issue. |
+| `[rule 5] the lock holds 2 revisions` | Make the nested input follow the root's top-level input. |
+| `[rule 5] unused exception` | Delete the entry from `pin-exceptions.json`. |
+
+## Rulesets
+
+`lib/rulesets.py` compares a repository's rulesets with
+[`rulesets/lifecycle.json`](../rulesets/lifecycle.json) and prints the
+difference. `--apply` makes the change and needs an admin token. The owner
+decides when to apply it.
+
+```sh
+python3 lib/rulesets.py --desired rulesets/lifecycle.json --repo matthis-k/phenix-pins
+```
