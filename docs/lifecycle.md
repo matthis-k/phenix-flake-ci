@@ -110,7 +110,12 @@ commands.check.commands.pin-policy = inputs.phenix-flake-ci.lib.mkPinPolicyComma
 };
 ```
 
-It runs in its own CI job with network access. The base branch comes from the
+A repository without an `mkMaintenance` declaration exposes
+`lib.mkPinPolicyApp { inherit pkgs; … }` (same arguments plus `pkgs`) as
+`apps.<system>.pin-policy` and runs `nix run .#pin-policy` in a workflow job
+that sets `GH_TOKEN` and `PHENIX_PIN_BASE`.
+
+The command runs in its own CI job with network access. The base branch comes from the
 PR, so a PR into `main` gets the `main` rules. Run it locally with
 `nix run .#phenix-maintenance -- check pin-policy --base dev`.
 

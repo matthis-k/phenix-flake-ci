@@ -36,7 +36,9 @@ in
   pinPolicyRendersOwnStageWithTokenAndBase =
     assert builtins.match ".*name: \"Pin policy\".*" workflow != null;
     assert builtins.match ".*GH_TOKEN: \"\\$\\{\\{ github.token }}\".*" workflow != null;
-    assert builtins.match ".*PHENIX_PIN_BASE: \"\\$\\{\\{ github.base_ref \\|\\| github.ref_name }}\".*" workflow != null;
+    assert
+      builtins.match ".*PHENIX_PIN_BASE: \"\\$\\{\\{ github.base_ref \\|\\| github.ref_name }}\".*" workflow
+      != null;
     assert builtins.match ".*command\\\\\":\\\\\"check/pin-policy.*" workflow != null;
     true;
 
@@ -64,5 +66,29 @@ in
       sharedInput = "p";
       defaultBase = "trunk";
     };
+    true;
+
+  pinPolicyAppWrapsTheCommand =
+    let
+      fakePkgs = {
+        git = "git";
+        nix = "nix";
+        python3 = "python3";
+        writeShellApplication = a: a;
+      };
+      app = import ./mk-pin-policy-app.nix {
+        pkgs = fakePkgs;
+        owner = "acme";
+        checks = [ "branch" ];
+      };
+    in
+    assert app.name == "pin-policy";
+    assert
+      app.runtimeInputs == [
+        "git"
+        "nix"
+        "python3"
+      ];
+    assert builtins.match ".*pin-policy.py --config .*" app.text != null;
     true;
 }

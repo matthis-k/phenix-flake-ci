@@ -29,6 +29,7 @@ let
   };
   mkMaintenancePackage = import ./mk-maintenance-package.nix;
   mkPinPolicyCommand = import ./mk-pin-policy-command.nix;
+  mkPinPolicyApp = import ./mk-pin-policy-app.nix;
 
   mkMaintenanceOutputs =
     {
@@ -110,7 +111,7 @@ let
     };
 in
 {
-  version = "0.15.0";
+  version = "0.16.0";
   tests = (import ./tests.nix) // (import ./test-api-tests.nix) // (import ./nix-cache-tests.nix) // (import ./github-runner-tests.nix) // (import ./flake-ci-workflow-tests.nix) // (import ./flake-ci-workflows-tests.nix) // (import ./pin-policy-tests.nix);
   inherit
     ciSchemaVersion
@@ -133,6 +134,7 @@ in
     mkMaintenanceOutputs
     mkMaintenancePackage
     mkPinPolicyCommand
+    mkPinPolicyApp
     renderGithubWorkflow
     renderMaintenance
     scopeOutputName
