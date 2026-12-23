@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 SCHEMA = 1
+TIERS = ("quick", "full")
 CHECK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_+.-]*$")
 STORE = re.compile(r"^/nix/store/[a-z0-9]{32}-[^\s]+$")
 
@@ -78,7 +79,31 @@ def cache_prefix(config):
     return f"{prefix}-{config['system']}-{identity[:20]}"
 
 
-def make_plan(checks, config, commit):
+def select_tier(checks, config, tier):
+    """Checks a tier builds, and the ones it leaves to the full tier.
+
+    A new check is quick until the configuration defers it, so forgetting to
+    list one makes pull requests slower, never weaker. Unknown names fail in
+    both tiers, so a renamed check cannot go stale unnoticed.
+    """
+    if tier not in TIERS:
+        raise ValueError(f"tier must be one of: {', '.join(TIERS)}")
+    deferred = config.get("deferredChecks", [])
+    if (not isinstance(deferred, list) or not all(isinstance(x, str) for x in deferred)
+            or len(deferred) != len(set(deferred))):
+        raise ValueError("deferredChecks must be a list of unique check names")
+    unknown = sorted(set(deferred) - set(checks))
+    if unknown:
+        raise ValueError(f"deferredChecks names unknown checks: {', '.join(unknown)}")
+    if tier == "full":
+        return checks, []
+    selected = {name: drv for name, drv in checks.items() if name not in deferred}
+    if not selected:
+        raise ValueError("deferredChecks leaves the quick tier without checks")
+    return selected, sorted(deferred)
+
+
+def make_plan(checks, config, commit, tier="full"):
     validate_inventory(checks)
     if not isinstance(config, dict) or config.get("schemaVersion") != SCHEMA:
         raise ValueError("unsupported check configuration schema")
@@ -90,6 +115,7 @@ def make_plan(checks, config, commit):
         raise ValueError("shardCount must be between 1 and 64")
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("commit must be the 40-character checked-out Git SHA")
+    checks, deferred = select_tier(checks, config, tier)
     hints = config.get("checkHints", {})
     if not isinstance(hints, dict):
         raise ValueError("checkHints must be an attribute set")
@@ -145,6 +171,8 @@ def make_plan(checks, config, commit):
     result = {
         "schemaVersion": SCHEMA,
         "commit": commit,
+        "tier": tier,
+        "deferredChecks": deferred,
         "system": system,
         "checks": dict(sorted(checks.items())),
         "shards": shards,
@@ -182,7 +210,7 @@ def plan_command(args):
     system = config["system"]
     checks = json.loads(Path(args.inventory).read_text()) if args.inventory else inventory(args.flake, system)
     commit = args.commit or run_command(["git", "rev-parse", "HEAD"])
-    plan = make_plan(checks, config, commit)
+    plan = make_plan(checks, config, commit, args.tier)
     validate_plan(plan)
     write_json(args.output, plan)
     if os.getenv("GITHUB_OUTPUT"):
@@ -192,6 +220,9 @@ def plan_command(args):
             output.write("digest=" + plan["digest"] + "\n")
             output.write("cache_prefix=" + plan["cachePrefix"] + "\n")
     print(f"{len(plan['checks'])} Nix checks in {len(plan['shards'])} shards; {plan['digest']}")
+    if plan["deferredChecks"]:
+        print("::notice title=Quick tier::Not run here, required on dev before promotion: "
+              + ", ".join(plan["deferredChecks"]))
 
 
 def build_command(args):
@@ -381,6 +412,8 @@ def main():
     p.add_argument("--inventory", help="Use a supplied Nix check map, for tests")
     p.add_argument("--flake", default=".")
     p.add_argument("--commit")
+    p.add_argument("--tier", choices=TIERS, default="full",
+                   help="quick leaves out the configuration's deferredChecks")
     p.add_argument("--output", required=True)
     p.set_defaults(func=plan_command)
     p = subs.add_parser("build")

@@ -30,6 +30,30 @@ class TestFlakeChecks(unittest.TestCase):
         self.assertEqual(sum(map(lambda x: len(x["checks"]), b["shards"])), 3)
         self.assertNotEqual(a["digest"], b["digest"])
 
+    def test_quick_tier_leaves_out_only_deferred_checks(self):
+        config = {**CONFIG, "deferredChecks": ["slow"]}
+        inventory = checks("fast", "new", "slow")
+        quick = planner.make_plan(inventory, config, SHA, "quick")
+        full = planner.make_plan(inventory, config, SHA)
+        planner.validate_plan(quick)
+        self.assertEqual(set(quick["checks"]), {"fast", "new"})
+        self.assertEqual(quick["deferredChecks"], ["slow"])
+        self.assertEqual(set(full["checks"]), {"fast", "new", "slow"})
+        self.assertEqual(full["deferredChecks"], [])
+        # Both tiers share dev's warm store, and never each other's evidence.
+        self.assertEqual(quick["cachePrefix"], full["cachePrefix"])
+        self.assertNotEqual(quick["digest"], full["digest"])
+
+    def test_deferred_checks_fail_closed(self):
+        for tier in planner.TIERS:
+            for deferred in (["renamed"], ["fast", "fast"], "fast", [1]):
+                with self.subTest(tier=tier, deferred=deferred), self.assertRaises(ValueError):
+                    planner.make_plan(checks("fast"), {**CONFIG, "deferredChecks": deferred}, SHA, tier)
+        with self.assertRaisesRegex(ValueError, "without checks"):
+            planner.make_plan(checks("fast"), {**CONFIG, "deferredChecks": ["fast"]}, SHA, "quick")
+        with self.assertRaisesRegex(ValueError, "tier must be"):
+            planner.make_plan(checks("fast"), CONFIG, SHA, "fast")
+
     def test_deterministic_shards_and_shipping_isolation(self):
         names = ["m1-shipping", "c", "b", "a", "z", "foo"]
         plan = planner.make_plan(checks(*names), CONFIG, SHA)

@@ -224,6 +224,57 @@ class RemoteBuildersTest(unittest.TestCase):
             sleep.assert_called_once_with(3)
             self.assertEqual(released, ["runner@100.64.1.1", "runner@100.64.1.2"])
 
+    def release(self, claimed, unreachable):
+        """Run stop() with two builders on the tailnet; return the SSH targets."""
+        names = [remote.worker_name(234, 1, 2, i) for i in (1, 2)]
+        ips = dict(zip(names, ("100.64.1.1", "100.64.1.2")))
+        attempts = []
+
+        def invoke(*cmd, **kwargs):
+            if cmd[:2] == ("tailscale", "status"):
+                return type("Reply", (), {"stdout": json.dumps({"Peer": {
+                    n: {"HostName": n, "TailscaleIPs": [ip]} for n, ip in ips.items()}})})()
+            attempts.append(cmd[2])
+            if ips[names[unreachable - 1]] in cmd[2]:
+                raise subprocess.CalledProcessError(255, cmd)
+            return type("Reply", (), {"stdout": ""})()
+
+        with tempfile.TemporaryDirectory() as directory:
+            hosts = Path(directory, "hosts.json")
+            hosts.write_text(json.dumps({names[i - 1]: ips[names[i - 1]] for i in claimed}))
+            args = type("Args", (), {"hosts": str(hosts), "run_id": 234, "attempt": 1,
+                                     "count": 2, "timeout": 8})()
+            with mock.patch.object(remote, "invoke", side_effect=invoke), \
+                 mock.patch.object(remote.time, "sleep"):
+                try:
+                    remote.stop(args)
+                except RuntimeError as error:
+                    return attempts, str(error)
+        return attempts, None
+
+    def test_unreachable_late_builder_does_not_fail_a_verified_build(self):
+        attempts, error = self.release(claimed=[1], unreachable=2)
+        self.assertIsNone(error)
+        self.assertEqual(attempts, ["runner@100.64.1.1", "runner@100.64.1.2"])
+
+    def test_unreachable_claimed_builder_is_retried_then_fails(self):
+        attempts, error = self.release(claimed=[1, 2], unreachable=2)
+        self.assertIn("ssh_failures=1", error)
+        self.assertEqual(attempts.count("runner@100.64.1.2"), 3)
+
+    def test_late_builder_skips_every_step_after_the_pool_check(self):
+        text = (source.parents[1] / ".github/workflows/flake-nix-builders.yml").read_text()
+        worker = text.split("  worker:\n", 1)[1].split("  coordinator:\n", 1)[0]
+        check, rest = worker.split("        id: pool\n", 1)
+        self.assertNotIn("uses:", check)
+        steps = rest.split("\n      - ")[1:]
+        self.assertEqual(len(steps), 5)
+        for step in steps:
+            self.assertIn("if: steps.pool.outputs.closed != 'true'", step)
+        # The check reads names this workflow defines elsewhere.
+        self.assertIn("name: Nix DAG scheduler / ${{ inputs.worker_count }} builders", text)
+        self.assertIn("      - name: Discover authenticated ssh-ng workers", text)
+
     def test_unclaimed_worker_retires_without_waiting_full_build_timeout(self):
         args = type("Args", (), {
             "timeout": 1800, "startup_timeout": 1,

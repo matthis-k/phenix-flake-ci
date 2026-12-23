@@ -228,6 +228,9 @@ def stop(args):
     hosts = json.loads(path.read_text()) if path.exists() else {}
     if not isinstance(hosts, dict):
         raise ValueError("invalid remote worker host inventory")
+    # Discovery records the builders it claimed; the tailnet lookup below adds
+    # builders that joined later.
+    claimed = set(hosts)
 
     count = getattr(args, "count", None)
     expected = (set(worker_name(args.run_id, args.attempt, count, i)
@@ -250,14 +253,29 @@ def stop(args):
             if not expected.issubset(hosts):
                 time.sleep(3)
 
-    errors = []
+    errors, late = [], []
     targets = {name: ip for name, ip in hosts.items()
                if not expected or name in expected}
-    for ip in sorted(set(targets.values())):
-        try:
-            invoke("sudo", "ssh", f"runner@{ip}", "touch", COMPLETION, timeout=15)
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-            errors.append(str(exc))
+    for name, ip in sorted(targets.items()):
+        for attempt in range(3):
+            try:
+                invoke("sudo", "ssh", f"runner@{ip}", "touch", COMPLETION, timeout=15)
+                break
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+                failure = str(exc)
+                if name not in claimed:
+                    break
+                if attempt < 2:
+                    time.sleep(2)
+        else:
+            errors.append(failure)
+            continue
+        if name not in claimed:
+            late.append(name)
+    if late:
+        # Joined after discovery and may not accept SSH yet. No derivation ran
+        # there, so failing to reach one says nothing about the build.
+        print(f"Builders that joined too late to be used: {late}", flush=True)
     # A builder that never appeared was never claimed; it retires on its own.
     missing = sorted(expected - targets.keys())
     if missing:

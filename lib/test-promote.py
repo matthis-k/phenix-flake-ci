@@ -11,17 +11,15 @@ sys.modules["promote"] = pr
 spec.loader.exec_module(pr)
 
 SHA = "1" * 40
-HEAD = "2" * 40
 
 
 class FakeGitHub:
-    def __init__(self, compare, rules=("CI gate",), pulls=(), checks=None, statuses=None):
+    def __init__(self, compare, rules=("gate",), runs=(), jobs=None):
         self.compare = compare  # (base, head) -> status
         self.rules = [{"type": "required_status_checks",
                        "parameters": {"required_status_checks": [{"context": c} for c in rules]}}] if rules else []
-        self.pulls = list(pulls)
-        self.checks = checks or {}  # sha -> list of (name, conclusion, completed_at)
-        self.statuses = statuses or {}
+        self.runs = list(runs)
+        self.jobs = jobs or {}  # run id -> list of (name, conclusion)
 
     def get(self, path):
         if path.startswith("commits/") and path.count("/") == 1:
@@ -31,37 +29,57 @@ class FakeGitHub:
             return {"status": self.compare.get((base, head))} if (base, head) in self.compare else None
         if path.startswith("rules/branches/"):
             return self.rules
-        if path.endswith("/pulls"):
-            return self.pulls
-        if path.endswith("/status"):
-            sha = path.split("/")[1]
-            return {"statuses": [{"context": n, "state": s} for n, s in self.statuses.get(sha, [])]}
         raise AssertionError(path)
 
     def get_all(self, path, key=None):
-        sha = path.split("/")[1]
-        return [{"name": n, "conclusion": c, "completed_at": t} for n, c, t in self.checks.get(sha, [])]
+        if path.startswith("actions/runs?"):
+            return self.runs
+        return [{"name": n, "conclusion": c} for n, c in self.jobs.get(int(path.split("/")[2]), [])]
 
 
-def merged_pr(number=7, base="dev", merge=SHA):
-    return {"number": number, "merged_at": "x", "base": {"ref": base}, "merge_commit_sha": merge, "head": {"sha": HEAD}}
+def run(id=1, name="CI", event="push", branch="dev", sha=SHA, status="completed", conclusion="success", workflow=None):
+    return {"id": id, "name": name, "event": event, "head_branch": branch, "head_sha": sha,
+            "status": status, "conclusion": conclusion, "workflow_id": workflow or name}
+
+
+GATE = {1: [("Source", "success"), ("gate", "success")]}
 
 
 OK_COMPARE = {("dev", SHA): "behind", ("main", SHA): "ahead"}
 
 
 class Verify(unittest.TestCase):
-    def test_promotes_with_pr_evidence(self):
-        gh = FakeGitHub(OK_COMPARE, pulls=[merged_pr()], checks={HEAD: [("CI gate", "success", "1")]})
-        self.assertEqual(pr.verify(gh, SHA, "dev", "main"), SHA)
-
-    def test_promotes_with_checks_on_commit(self):
-        gh = FakeGitHub(OK_COMPARE, checks={SHA: [("CI gate", "success", "1")]})
+    def test_promotes_with_a_full_run_on_dev(self):
+        gh = FakeGitHub(OK_COMPARE, runs=[run()], jobs=GATE)
         self.assertEqual(pr.verify(gh, SHA[:7], "dev", "main"), SHA)
 
-    def test_commit_status_counts(self):
-        gh = FakeGitHub(OK_COMPARE, statuses={SHA: [("CI gate", "success")]})
-        self.assertEqual(pr.verify(gh, SHA, "dev", "main"), SHA)
+    def test_pull_request_run_is_not_evidence(self):
+        # It may be the quick tier, even when it ran for the very same commit.
+        gh = FakeGitHub(OK_COMPARE, runs=[run(event="pull_request", branch="feat/x")], jobs=GATE)
+        with self.assertRaisesRegex(pr.Refused, "CI did not run"):
+            pr.verify(gh, SHA, "dev", "main")
+
+    def test_every_workflow_the_push_started_must_pass(self):
+        for state, message in (
+            (dict(conclusion="failure"), "Benchmark=failure"),
+            (dict(status="in_progress", conclusion=None), "Benchmark is in_progress"),
+            (dict(conclusion="cancelled"), "Benchmark was cancelled; re-run it"),
+        ):
+            with self.subTest(message), self.assertRaisesRegex(pr.Refused, message):
+                pr.verify(FakeGitHub(OK_COMPARE, runs=[run(), run(2, "Benchmark", **state)], jobs=GATE), SHA, "dev", "main")
+
+    def test_manual_run_on_dev_replaces_the_push_run(self):
+        runs = [run(conclusion="cancelled"), run(2, event="workflow_dispatch")]
+        self.assertEqual(pr.verify(FakeGitHub(OK_COMPARE, runs=runs, jobs={2: GATE[1]}), SHA, "dev", "main"), SHA)
+
+    def test_promotion_does_not_wait_for_itself(self):
+        runs = [run(), run(2, "Promote to main", event="workflow_dispatch", status="in_progress", conclusion=None)]
+        self.assertEqual(pr.verify(FakeGitHub(OK_COMPARE, runs=runs, jobs=GATE), SHA, "dev", "main"), SHA)
+
+    def test_refuses_without_the_required_check(self):
+        gh = FakeGitHub(OK_COMPARE, runs=[run()], jobs={1: [("gate", "skipped")]})
+        with self.assertRaisesRegex(pr.Refused, "gate=missing"):
+            pr.verify(gh, SHA, "dev", "main")
 
     def test_nothing_to_do_when_identical(self):
         gh = FakeGitHub({("dev", SHA): "identical", ("main", SHA): "identical"})
@@ -75,22 +93,6 @@ class Verify(unittest.TestCase):
     def test_refuses_non_fast_forward(self):
         gh = FakeGitHub({("dev", SHA): "behind", ("main", SHA): "diverged"})
         with self.assertRaisesRegex(pr.Refused, "merge main into dev first"):
-            pr.verify(gh, SHA, "dev", "main")
-
-    def test_refuses_failed_or_missing_checks(self):
-        gh = FakeGitHub(OK_COMPARE, pulls=[merged_pr()], checks={HEAD: [("CI gate", "failure", "1")]})
-        with self.assertRaisesRegex(pr.Refused, "CI gate=failure.*CI gate=missing"):
-            pr.verify(gh, SHA, "dev", "main")
-
-    def test_latest_rerun_wins(self):
-        gh = FakeGitHub(OK_COMPARE, pulls=[merged_pr()],
-                        checks={HEAD: [("CI gate", "failure", "1"), ("CI gate", "success", "2")]})
-        self.assertEqual(pr.verify(gh, SHA, "dev", "main"), SHA)
-
-    def test_ignores_pr_into_other_branch_or_other_merge(self):
-        gh = FakeGitHub(OK_COMPARE, pulls=[merged_pr(base="feat/x"), merged_pr(merge="9" * 40)],
-                        checks={HEAD: [("CI gate", "success", "1")]})
-        with self.assertRaises(pr.Refused):
             pr.verify(gh, SHA, "dev", "main")
 
     def test_refuses_without_configured_checks(self):

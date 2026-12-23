@@ -7,6 +7,8 @@
   ci ? null,
   checkHints ? { },
   prebuildTargets ? [ ],
+  # Checks the quick tier leaves to the full tier; see docs/ci.md.
+  deferredChecks ? [ ],
   cache ? {
     keyPrefix = "flake-checks";
     keyFiles = [ "flake.lock" ];
@@ -23,6 +25,8 @@ let
       fail "flake strategy and checkHints must be attribute sets"
     else if !builtins.isList prebuildTargets || !(builtins.all builtins.isString prebuildTargets) then
       fail "flake prebuildTargets must be a list of Nix installables"
+    else if !builtins.isList deferredChecks || !(builtins.all builtins.isString deferredChecks) then
+      fail "flake deferredChecks must be a list of check names"
     else if !(builtins.isAttrs cache) then
       fail "flake cache must be an attribute set"
     else if ci != null && !builtins.isAttrs ci then
@@ -39,4 +43,5 @@ assert valid;
   checkHints = (strategy.checkHints or { }) // checkHints;
   prebuildTargets = (strategy.prebuildTargets or [ ]) ++ prebuildTargets;
 }
+// (if deferredChecks == [ ] then { } else { inherit deferredChecks; })
 // (if ci == null then { } else { inherit ci; })

@@ -99,24 +99,53 @@ jobs:
     name: Nix builder ${{ matrix.index }}
     needs: plan
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      # Reading whether this run's scheduler still accepts builders.
+      actions: read
     timeout-minutes: 65
     strategy:
       fail-fast: false
       matrix:
         index: ${{ fromJSON(needs.plan.outputs.workers) }}
     steps:
+      # Builder jobs can queue for longer than the scheduler waits for them. A
+      # builder that starts after discovery ended is never used, but the gate
+      # would wait for its startup lease to expire. Any doubt keeps it.
+      - name: Check that the scheduler still accepts builders
+        id: pool
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCHEDULER: Nix DAG scheduler / ${{ inputs.worker_count }} builders
+        run: |
+          set -uo pipefail
+          jobs="$(gh api --paginate --slurp \
+            "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100")" || jobs='[]'
+          closed="$(jq -r --arg name "$SCHEDULER" '
+            [.[].jobs[]? | select(.name | endswith($name))
+              | .status == "completed" or any(.steps[]?;
+                  .name == "Discover authenticated ssh-ng workers" and .status == "completed")]
+            | length > 0 and all' <<< "$jobs")" || closed=false
+          echo "closed=$closed" >> "$GITHUB_OUTPUT"
+          if [ "$closed" = true ]; then
+            echo "::notice::Builder ${{ matrix.index }} started after the scheduler stopped waiting; not needed."
+          fi
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        if: steps.pool.outputs.closed != 'true'
         with:
           repository: matthis-k/phenix-flake-ci
           ref: ${{ inputs.library_ref }}
           path: .ci-tools/flake-ci
           persist-credentials: false
       - uses: cachix/install-nix-action@a49548c11d9846ad46ecc0115273879b045f001c # v31
+        if: steps.pool.outputs.closed != 'true'
         with:
           github_access_token: ${{ secrets.GITHUB_TOKEN }}
           extra_nix_config: |
             trusted-users = root runner
       - name: Assign unique ephemeral host identity
+        if: steps.pool.outputs.closed != 'true'
         id: node
         env:
           COUNT: ${{ inputs.worker_count }}
@@ -128,6 +157,7 @@ jobs:
             --run-id "$RUN_ID" --attempt "$ATTEMPT" \
             --count "$COUNT" --index "$INDEX" >> "$GITHUB_OUTPUT"
       - name: Connect worker and enable Tailscale SSH
+        if: steps.pool.outputs.closed != 'true'
         uses: tailscale/github-action@v4
         with:
           authkey: ${{ secrets.TS_AUTHKEY }}
@@ -137,6 +167,7 @@ jobs:
           hostname: ${{ steps.node.outputs.hostname }}
           args: --ssh
       - name: Serve derivations until coordinator signals completion
+        if: steps.pool.outputs.closed != 'true'
         run: python3 .ci-tools/flake-ci/lib/nix-remote-workers.py hold --timeout 3600 --startup-timeout 360
 
   coordinator:
