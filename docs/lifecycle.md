@@ -11,7 +11,7 @@ This is the shared policy for every Phenix repository. A repository's own
 | 2 | `main` only fast-forwards to a `dev` commit whose own full CI run passed, with the owner's approval, providers before consumers. | [Promotion workflow](#release); `main` rulesets allow no other update. |
 | 3 | Phenix pins match the branch. `main` pins only commits on a provider's `main`. `dev` may pin commits on its `dev` or `main`. | Pin check `branch`, on every PR and again at promotion. |
 | 4 | Shared external inputs come from `phenix-pins`, including any exceptions. | Pin check `shared`. |
-| 5 | A root release has one revision of each Phenix repo, unless an exception is listed with a reason. | Pin check `consistency` in the root. |
+| 5 | A root release ships one version of each Phenix repo, unless an exception is listed with a reason. Pins that differ only in [tooling](#when-to-update-a-pin) agree. | Pin check `consistency` in the root. |
 
 Branch names, rebase timing, commit style and draft PRs are guidance. Use
 `feat/`, `fix/`, `chore/`, `docs/` and similar prefixes. Squash topic PRs into
@@ -51,6 +51,20 @@ A repository whose checks are fast keeps one tier; its PRs run everything.
 5. `phenix-ai.nvim`, then `phenix-nvim`
 6. `phenix-hosts`
 7. `phenix` (root)
+
+## When to update a pin
+
+Update a pin when the consumer needs the provider's new behavior, or when a
+release selects it. A provider commit that changes only tooling is not a
+reason: relocking for it rebuilds every consumer and changes nothing they ship.
+
+Tooling is `.github/`, `.githooks/`, `ci/`, `docs/`, Markdown,
+`modules/development.nix`, `flake.lock` and revisions named in `flake.nix`.
+`phenix-flake-ci` is tooling as a whole: bump it in the repositories that need
+the fix. The lock of `phenix-pins` is its product and does count.
+
+Topic PRs change only the pins they need. The root lock is updated in batches,
+after the merges, by one change at a time.
 
 ## Update a pin
 
@@ -129,6 +143,7 @@ commands.check.commands.pin-policy = inputs.phenix-flake-ci.lib.mkPinPolicyComma
   # Root only:
   # checks = [ "branch" "shared" "consistency" ];
   # exceptionsFile = "pin-exceptions.json";
+  # toolingRepos = [ "phenix-flake-ci" ];
 };
 ```
 
