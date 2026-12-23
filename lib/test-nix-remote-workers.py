@@ -297,10 +297,15 @@ class RemoteBuildersTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "did not release"):
                 remote.hold(args)
 
-    def test_matrix_outputs_json_for_job_matrix(self):
-        with redirect_stdout(io.StringIO()) as buf:
-            remote.matrix(type("A", (), {"count": 4})())
-        self.assertEqual(json.loads(buf.getvalue().split("=", 1)[1]), [1, 2, 3, 4])
+    def test_scheduler_builds_alone_when_no_builders_are_requested(self):
+        text = (source.parents[1] / ".github/workflows/flake-nix-builders.yml").read_text()
+        off = "if: needs.plan.outputs.builders == '0'"
+        on = "needs.plan.outputs.builders != '0'"
+        self.assertEqual(text.count(off), 1)
+        # Builder jobs, joining the tailnet, discovery and release.
+        self.assertEqual(text.count(on), 4)
+        gate = text.split("  acceptance:\n", 1)[1]
+        self.assertIn('if [ "$BUILDERS" = 0 ]; then\n            test "$WORKERS" = skipped', gate)
 
     def test_discovery_checks_actual_nix_store_protocol_and_emits_machine_list(self):
         with tempfile.TemporaryDirectory() as directory:

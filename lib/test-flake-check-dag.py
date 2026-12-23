@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Regression cases for native, dependency-driven Nix CI."""
 import importlib.util
+import contextlib
+import io
 import json
 import tempfile
 import unittest
@@ -179,6 +181,46 @@ class DagTests(unittest.TestCase):
             dag.parse_nix_results(
                 [{"drvPath": drv("a", "a"), "outputs": {"out": "/tmp/forged"}}],
                 checks)
+
+    def pending(self, report, **options):
+        with tempfile.TemporaryDirectory() as tmp:
+            plan = Path(tmp) / "plan.json"
+            dag.save(plan, mkplan())
+            args = type("Args", (), {"plan": plan, "test_packages": None,
+                                     "workers": 3, "local_below": 24, **options})
+            out = io.StringIO()
+            with mock.patch.object(dag.subprocess, "run", return_value=mock.Mock(stderr=report)), \
+                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                dag.pending_command(args)
+            return dict(line.split("=", 1) for line in out.getvalue().splitlines())
+
+    def test_builder_pool_follows_the_missing_derivations(self):
+        nothing = self.pending("these 40 paths will be fetched (1 MiB download):\n  /nix/store/x\n")
+        self.assertEqual(nothing, {"count": "0", "workers": "[]"})
+        self.assertEqual(self.pending("this derivation will be built:\n  /nix/store/x.drv\n")["count"], "0")
+        self.assertEqual(self.pending("these 23 derivations will be built:\n")["count"], "0")
+        self.assertEqual(self.pending("warning: x\nthese 24 derivations will be built:\n"),
+                         {"count": "3", "workers": "[1,2,3]"})
+
+    def test_retained_outputs_are_the_unsigned_ones(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = {name: f"/nix/store/{c * 32}-{name}" for c, name in
+                     (("a", "built"), ("b", "downloaded"), ("c", "gone"))}
+            graph = {"derivationDependencies": {"/nix/store/" + "d" * 32 + "-x.drv": []}}
+            for info in (
+                {store["built"]: {"narSize": 5, "signatures": []},
+                 store["downloaded"]: {"narSize": 7, "signatures": ["cache:sig"]}},
+                {"version": 2, "info": {
+                    store["built"].removeprefix("/nix/store/"): {"narSize": 5, "signatures": []},
+                    store["downloaded"].removeprefix("/nix/store/"): {"narSize": 7, "signatures": [{"keyName": "c"}]}}},
+            ):
+                with mock.patch.object(dag.planner, "run_command", return_value="\n".join(store.values())), \
+                     mock.patch.object(dag.Path, "exists", lambda path: "gone" not in str(path)), \
+                     mock.patch.object(dag.subprocess, "run",
+                                       return_value=mock.Mock(stdout=json.dumps(info))) as run:
+                    self.assertEqual(dag.built_here(graph), {store["built"]: 5})
+                self.assertNotIn("gone", run.call_args.kwargs["input"])
+
 
 if __name__ == "__main__":
     unittest.main()

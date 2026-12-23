@@ -134,7 +134,11 @@ alone, and warns. A builder that joins in time but fails its Nix store check
 fails the run. A builder that starts later than that is not needed: it stops at
 once, and never fails or delays the gate.
 
-Each run occupies `workers` + 1 jobs while it builds. The limit on concurrent
+The plan job restores the warm store and counts what is left to build. With
+fewer than 24 missing derivations the scheduler builds them itself and starts
+no builders.
+
+Otherwise a run occupies `workers` + 1 jobs while it builds. The limit on concurrent
 jobs is shared by every repository of the account, so more workers can make CI
 slower overall.
 
@@ -143,7 +147,9 @@ slower overall.
 With the `remote` and `local` backends, every branch whose pushes run CI keeps
 one warm Nix store. After saving a new store, a run removes the older stores
 of its own branch. Two stores fit in GitHub's 10 GB per repository at the
-default `cacheSize`. The `dag` backend also saves a store scoped to the pull
+default `cacheSize`. Saving trims the store to `cacheSize` first; a run roots
+what it built, so the trim drops downloads and never a build result. The `dag`
+backend also saves a store scoped to the pull
 request, so its shard jobs can share the frontier they built.
 
 A pull request restores from its own scope first, then from its base branch,

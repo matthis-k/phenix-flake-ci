@@ -100,6 +100,14 @@ jobs:
           python3 .ci-tools/flake-ci/lib/flake-check-dag.py verify \
             --plan ci-plan/plan.json --graph ci-plan/graph.json \
             --evidence ci-evidence/evidence.json
+      # The post-job save trims the store to its size limit first. Root what was
+      # built, so it drops downloads instead.
+      - name: Keep built outputs in the saved store
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        run: |
+          python3 .ci-tools/flake-ci/lib/flake-check-dag.py retain \
+            --graph ci-plan/graph.json --roots ci-cache-roots
       - name: Preserve plan, graph and realized outputs for comparison
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

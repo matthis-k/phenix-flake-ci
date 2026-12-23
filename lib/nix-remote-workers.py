@@ -52,12 +52,6 @@ def invoke(*command, timeout=15, check=True):
                           timeout=timeout, check=check)
 
 
-def matrix(args):
-    count = positive(args.count)
-    workers = json.dumps(list(range(1, count + 1)), separators=(",", ":"))
-    print(f"workers={workers}")
-
-
 def hostname(args):
     print(f"hostname={worker_name(args.run_id, args.attempt, args.count, args.index)}")
 
@@ -305,9 +299,6 @@ def hold(args):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
-    m = sub.add_parser("matrix")
-    m.add_argument("--count", type=int, required=True)
-    m.set_defaults(func=matrix)
     h = sub.add_parser("hostname")
     for q in (h,):
         q.add_argument("--run-id", type=int, required=True)
