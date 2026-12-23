@@ -14,7 +14,10 @@ class LocalDagWorkflowTest(unittest.TestCase):
         self.assertNotIn("id-token: write", text)
         self.assertNotIn("TS_OAUTH", text)
         self.assertNotIn("tailscale", text.lower().split("jobs:", 1)[-1])
-        self.assertIn("save: false", text)
+        self.assertIn("save: ${{ github.event_name != 'pull_request' }}", text)
+        self.assertIn("purge: ${{ github.event_name != 'pull_request' }}", text)
+        self.assertIn("purge-primary-key: never", text)
+        self.assertIn("local-${{ steps.plan.outputs.cache_prefix }}-", text)
         self.assertIn("remote-${{ steps.plan.outputs.cache_prefix }}-", text)
         self.assertIn("persist-credentials: false", text)
 

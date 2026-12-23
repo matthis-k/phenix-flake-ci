@@ -16,7 +16,7 @@ on:
         required: true
       cache_max_store_size_linux:
         type: string
-        default: "6G"
+        default: "4G"
 
 permissions:
   contents: read
@@ -25,6 +25,11 @@ jobs:
   exact-head:
     name: Full Nix DAG and evidence (untrusted)
     runs-on: ubuntu-24.04
+    # Removing a branch's older stores needs actions: write. Pull requests from
+    # forks get a read-only token regardless and never save.
+    permissions:
+      contents: read
+      actions: write
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
@@ -54,14 +59,22 @@ jobs:
           python3 .ci-tools/flake-ci/lib/flake-check-dag.py analyze \
             --plan ci-plan/plan.json --output ci-plan/graph.json
           echo "cache_prefix=$(jq -er .cachePrefix ci-plan/plan.json)" >> "$GITHUB_OUTPUT"
-      - name: Restore compatible verified-main Nix store (read-only)
+      # Pushes to a protected branch keep one warm store for that branch and
+      # remove its older stores. Pull requests only restore.
+      - name: Restore Nix store, saved only for branch pushes
         uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
         with:
-          primary-key: local-dag-${{ steps.plan.outputs.cache_prefix }}-${{ github.event.pull_request.head.sha || github.sha }}
+          primary-key: local-${{ steps.plan.outputs.cache_prefix }}-${{ github.event.pull_request.head.sha || github.sha }}
           restore-prefixes-first-match: |
+            local-${{ steps.plan.outputs.cache_prefix }}-
             remote-${{ steps.plan.outputs.cache_prefix }}-
           gc-max-store-size-linux: ${{ inputs.cache_max_store_size_linux }}
-          save: false
+          save: ${{ github.event_name != 'pull_request' }}
+          purge: ${{ github.event_name != 'pull_request' }}
+          purge-prefixes: |
+            local-${{ steps.plan.outputs.cache_prefix }}-
+          purge-created: 0
+          purge-primary-key: never
       - name: Execute every evaluated check in one native Nix DAG
         shell: bash
         run: |
