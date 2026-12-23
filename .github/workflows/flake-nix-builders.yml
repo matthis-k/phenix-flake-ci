@@ -26,6 +26,7 @@ jobs:
     outputs:
       workers: ${{ steps.pool.outputs.workers }}
       cache_prefix: ${{ steps.plan.outputs.cache_prefix }}
+      cache_family: ${{ steps.plan.outputs.cache_family }}
       test_matrix: ${{ steps.runnable.outputs.tests }}
       test_count: ${{ steps.runnable.outputs.test_count }}
     steps:
@@ -76,7 +77,12 @@ jobs:
             --config ci-plan/config.json --output ci-plan/plan.json
           python3 .ci-tools/flake-ci/lib/flake-check-dag.py analyze \
             --plan ci-plan/plan.json --output ci-plan/graph.json
-          echo "cache_prefix=$(jq -er .cachePrefix ci-plan/plan.json)" >> "$GITHUB_OUTPUT"
+          prefix="$(jq -er .cachePrefix ci-plan/plan.json)"
+          echo "cache_prefix=$prefix" >> "$GITHUB_OUTPUT"
+          # The prefix ends in a hash of the cache key files (flake.lock). The
+          # family without it lets a run whose lock changed start from the
+          # newest older store instead of an empty one.
+          echo "cache_family=${prefix%-*}" >> "$GITHUB_OUTPUT"
       - name: Discover runnable test.* packages from the flake
         id: runnable
         run: |
@@ -93,7 +99,7 @@ jobs:
     name: Nix builder ${{ matrix.index }}
     needs: plan
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 65
     strategy:
       fail-fast: false
       matrix:
@@ -131,7 +137,7 @@ jobs:
           hostname: ${{ steps.node.outputs.hostname }}
           args: --ssh
       - name: Serve derivations until coordinator signals completion
-        run: python3 .ci-tools/flake-ci/lib/nix-remote-workers.py hold --timeout 1800 --startup-timeout 360
+        run: python3 .ci-tools/flake-ci/lib/nix-remote-workers.py hold --timeout 3600 --startup-timeout 360
 
   coordinator:
     name: Nix DAG scheduler / ${{ inputs.worker_count }} builders
@@ -142,7 +148,7 @@ jobs:
       id-token: write
       # Removing this branch's older warm stores after saving a new one.
       actions: write
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
         with:
@@ -175,11 +181,12 @@ jobs:
           primary-key: remote-${{ needs.plan.outputs.cache_prefix }}-${{ inputs.cache_namespace && format('{0}-', inputs.cache_namespace) || '' }}${{ github.sha }}
           restore-prefixes-first-match: |
             remote-${{ needs.plan.outputs.cache_prefix }}-${{ inputs.cache_namespace && format('{0}-', inputs.cache_namespace) || '' }}
+            remote-${{ needs.plan.outputs.cache_family }}-
           gc-max-store-size-linux: ${{ inputs.cache_max_store_size_linux }}
           save: ${{ github.event_name != 'pull_request' }}
           purge: ${{ github.event_name != 'pull_request' }}
           purge-prefixes: |
-            remote-${{ needs.plan.outputs.cache_prefix }}-${{ inputs.cache_namespace && format('{0}-', inputs.cache_namespace) || '' }}
+            ${{ inputs.cache_namespace && format('remote-{0}-{1}-', needs.plan.outputs.cache_prefix, inputs.cache_namespace) || format('remote-{0}-', needs.plan.outputs.cache_family) }}
           purge-created: 0
           purge-primary-key: never
       - name: Name coordinator uniquely for this invocation
@@ -284,6 +291,7 @@ jobs:
           primary-key: remote-${{ needs.plan.outputs.cache_prefix }}-${{ inputs.cache_namespace && format('{0}-', inputs.cache_namespace) || '' }}${{ github.sha }}
           restore-prefixes-first-match: |
             remote-${{ needs.plan.outputs.cache_prefix }}-${{ inputs.cache_namespace && format('{0}-', inputs.cache_namespace) || '' }}
+            remote-${{ needs.plan.outputs.cache_family }}-
           save: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:

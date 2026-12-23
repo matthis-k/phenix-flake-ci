@@ -81,6 +81,24 @@ class CacheRetentionWorkflowTests(unittest.TestCase):
         self.assertIn("Restore and save trusted remote Nix store", source)
         self.assertIn("remote-${{ needs.plan.outputs.cache_prefix }}-", source)
 
+    def test_changed_lock_restores_older_store_of_the_same_family(self):
+        # The exact prefix comes first; the family (without the key-file hash)
+        # is the fallback. Purging covers the family, so older locks' stores
+        # of the same branch do not pile up.
+        remote = (ROOT / ".github" / "workflows" / "flake-nix-builders.yml").read_text()
+        self.assertIn('echo "cache_family=${prefix%-*}"', remote)
+        self.assertLess(remote.index("remote-${{ needs.plan.outputs.cache_prefix }}-"),
+                        remote.index("remote-${{ needs.plan.outputs.cache_family }}-"))
+        self.assertIn("format('remote-{0}-', needs.plan.outputs.cache_family)", remote)
+        local = (ROOT / ".github" / "workflows" / "flake-local-dag.yml").read_text()
+        self.assertIn('echo "cache_family=${prefix%-*}"', local)
+        self.assertIn("local-${{ steps.plan.outputs.cache_family }}-", local)
+        self.assertIn("remote-${{ steps.plan.outputs.cache_family }}-", local)
+
+    def test_builders_outlive_a_long_coordinator(self):
+        remote = (ROOT / ".github" / "workflows" / "flake-nix-builders.yml").read_text()
+        self.assertIn("hold --timeout 3600", remote)
+
 
 if __name__ == "__main__":
     unittest.main()
