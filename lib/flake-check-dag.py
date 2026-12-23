@@ -249,13 +249,13 @@ def verify_command(args):
     print(f"PASS: {len(checks)} checked derivations, complete exact-head DAG evidence")
 
 
-def built_here(graph):
-    """Outputs of the check graph that no binary cache can supply.
+def built_here(derivations):
+    """Outputs of these derivations that no binary cache can supply.
 
     A store path downloaded from a cache carries that cache's signature. One
     built by this run, by its builders or by an earlier run does not.
     """
-    drvs = [drv for drv in sorted(graph["derivationDependencies"]) if Path(drv).exists()]
+    drvs = [drv for drv in sorted(derivations) if Path(drv).exists()]
     outputs = set()
     for start in range(0, len(drvs), 500):
         outputs.update(planner.run_command(
@@ -275,13 +275,19 @@ def built_here(graph):
 
 
 def retain_command(args):
-    """Protect what this graph built from the cache's size limit.
+    """Protect what these derivations built from the cache's size limit.
 
     Saving the store first deletes unprotected paths until it fits. Without
     roots Nix picks any path, so a large store lost its own builds and kept
     downloads, and the next run rebuilt everything.
     """
-    kept = built_here(json.loads(Path(args.graph).read_text()))
+    if args.graph:
+        derivations = json.loads(Path(args.graph).read_text())["derivationDependencies"]
+    else:
+        top = planner.run_command(["nix", "path-info", "--derivation", *args.installables]).splitlines()
+        derivations = [path for path in planner.run_command(
+            ["nix-store", "--query", "--requisites", *top]).splitlines() if path.endswith(".drv")]
+    kept = built_here(derivations)
     roots = Path(args.roots).resolve()
     roots.mkdir(parents=True, exist_ok=True)
     paths = sorted(kept)
@@ -359,7 +365,9 @@ def main():
     d.add_argument("--to", required=True, help="Trusted writable Nix store URI")
     d.set_defaults(func=publish_command)
     e = subs.add_parser("retain")
-    e.add_argument("--graph", required=True)
+    source = e.add_mutually_exclusive_group(required=True)
+    source.add_argument("--graph")
+    source.add_argument("--installables", nargs="+")
     e.add_argument("--roots", required=True, help="Directory for the GC roots")
     e.set_defaults(func=retain_command)
     f = subs.add_parser("pending")

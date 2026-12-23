@@ -1,0 +1,82 @@
+name: Build with a warm Nix store
+description: >-
+  Build flake outputs in a job outside the check workflow, starting from the
+  results CI already has. Install Nix first. See docs/ci.md.
+inputs:
+  installables:
+    description: Space-separated flake outputs, such as .#qt-verification
+    required: true
+  out-link:
+    description: Path for the result link; empty creates none
+    default: ""
+  config:
+    description: The repository's check configuration; names the store CI keeps
+    default: ci/flake-check-config.nix
+  name:
+    description: >-
+      Keep a separate store under this name, saved by pushes to dev. Use it when
+      the checks do not build these outputs. Needs `actions: write` on dev.
+    default: ""
+  max-store-size:
+    description: Size a kept store is trimmed to; build results always stay
+    default: 4G
+runs:
+  using: composite
+  steps:
+    - name: Find the store CI keeps
+      id: store
+      shell: bash
+      env:
+        CONFIG: ${{ inputs.config }}
+        NAME: ${{ inputs.name }}
+        SAVE: ${{ inputs.name != '' && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+      run: |
+        set -euo pipefail
+        if [[ ! "$NAME" =~ ^[A-Za-z0-9_-]*$ ]]; then echo "::error::invalid store name"; exit 1; fi
+        checks="$(nix --extra-experimental-features nix-command eval --raw --file "$CONFIG" \
+          --apply 'c: "${c.cache.keyPrefix}-${c.system}-"')"
+        own="${NAME:+build-$NAME-}"
+        {
+          echo "save=$SAVE"
+          echo "key=${own:-read-only-}${GITHUB_SHA}"
+          echo "own=${own:-read-only-}"
+          echo "restore<<PREFIXES"
+          if [[ -n "$own" ]]; then echo "$own"; fi
+          echo "remote-$checks"
+          echo "local-$checks"
+          echo "PREFIXES"
+        } >> "$GITHUB_OUTPUT"
+    - name: Restore Nix store
+      uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
+      with:
+        primary-key: ${{ steps.store.outputs.key }}
+        restore-prefixes-first-match: ${{ steps.store.outputs.restore }}
+        gc-max-store-size-linux: ${{ inputs.max-store-size }}
+        save: ${{ steps.store.outputs.save }}
+        purge: ${{ steps.store.outputs.save }}
+        purge-prefixes: ${{ steps.store.outputs.own }}
+        purge-created: 0
+        purge-primary-key: never
+    - name: Build
+      shell: bash
+      env:
+        INSTALLABLES: ${{ inputs.installables }}
+        OUT_LINK: ${{ inputs.out-link }}
+      run: |
+        set -euo pipefail
+        read -r -a installables <<< "$INSTALLABLES"
+        link=(--no-link)
+        if [[ -n "$OUT_LINK" ]]; then link=(--out-link "$OUT_LINK"); fi
+        nix build "${link[@]}" --no-write-lock-file --print-build-logs "${installables[@]}"
+    - name: Keep built outputs in the saved store
+      if: steps.store.outputs.save == 'true'
+      continue-on-error: true
+      shell: bash
+      env:
+        INSTALLABLES: ${{ inputs.installables }}
+        LIBRARY: ${{ github.action_path }}/../lib
+      run: |
+        set -euo pipefail
+        read -r -a installables <<< "$INSTALLABLES"
+        python3 "$LIBRARY/flake-check-dag.py" retain --roots "$RUNNER_TEMP/cached-build-roots" \
+          --installables "${installables[@]}"

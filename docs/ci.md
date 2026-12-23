@@ -156,6 +156,28 @@ A pull request restores from its own scope first, then from its base branch,
 then from the default branch. A branch made from `dev` therefore starts with
 `dev`'s store, and its run only builds what changed.
 
+### Builds outside the checks
+
+A workflow that needs a build for something other than a check, such as a VM
+test with screenshots or a benchmark, starts from CI's store with the
+`cached-build` action instead of `nix build`:
+
+```yaml
+- uses: cachix/install-nix-action@<sha>
+- uses: matthis-k/phenix-flake-ci/cached-build@<sha>
+  with:
+    installables: .#qt-verification
+    out-link: result
+```
+
+If the checks do not build those outputs, set `name`. Pushes to `dev` then keep
+a separate store under that name, which needs `actions: write`. All stores
+share GitHub's 10 GB per repository.
+
+A store only helps when the build inputs stay the same. Give each derivation
+only the files it compiles, and do not embed the commit in a build that tests
+use: either one makes every commit rebuild everything.
+
 ## The gate
 
 `gate` passes only when every maintenance job passed and the build path this

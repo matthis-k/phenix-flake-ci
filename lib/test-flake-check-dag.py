@@ -206,7 +206,7 @@ class DagTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = {name: f"/nix/store/{c * 32}-{name}" for c, name in
                      (("a", "built"), ("b", "downloaded"), ("c", "gone"))}
-            graph = {"derivationDependencies": {"/nix/store/" + "d" * 32 + "-x.drv": []}}
+            derivations = ["/nix/store/" + "d" * 32 + "-x.drv"]
             for info in (
                 {store["built"]: {"narSize": 5, "signatures": []},
                  store["downloaded"]: {"narSize": 7, "signatures": ["cache:sig"]}},
@@ -218,7 +218,7 @@ class DagTests(unittest.TestCase):
                      mock.patch.object(dag.Path, "exists", lambda path: "gone" not in str(path)), \
                      mock.patch.object(dag.subprocess, "run",
                                        return_value=mock.Mock(stdout=json.dumps(info))) as run:
-                    self.assertEqual(dag.built_here(graph), {store["built"]: 5})
+                    self.assertEqual(dag.built_here(derivations), {store["built"]: 5})
                 self.assertNotIn("gone", run.call_args.kwargs["input"])
 
 
