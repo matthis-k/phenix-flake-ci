@@ -89,6 +89,11 @@ to people you would let push to `dev` through a pull request.
 The remote builders need `TS_OAUTH_CLIENT_ID` (secret or variable) and a
 tailnet set up as in [distributed Nix builders](distributed-nix-builders.md).
 
+Builder jobs queue when the account runs out of concurrent jobs. The
+coordinator then builds with the builders that started within five minutes, or
+alone, and warns. A builder that joins but fails its Nix store check fails the
+run. A builder nobody claimed retires without failing.
+
 ## Caches
 
 With the `remote` and `local` backends, pushes to `dev` and `main` each keep
