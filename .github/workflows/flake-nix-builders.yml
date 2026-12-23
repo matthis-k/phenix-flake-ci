@@ -7,6 +7,8 @@ on:
       library_ref: { type: string, required: true }
       worker_count: { type: number, default: 4 }
       slots_per_worker: { type: number, default: 2 }
+      # With fewer missing derivations than this, the scheduler builds them itself.
+      local_below: { type: number, default: 24 }
       cache_namespace: { type: string, default: "" }
       cache_max_store_size_linux: { type: string, default: "6G" }
       artifact_namespace: { type: string, default: "" }
@@ -25,6 +27,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       workers: ${{ steps.pool.outputs.workers }}
+      builders: ${{ steps.pool.outputs.count }}
       cache_prefix: ${{ steps.plan.outputs.cache_prefix }}
       cache_family: ${{ steps.plan.outputs.cache_family }}
       test_matrix: ${{ steps.runnable.outputs.tests }}
@@ -59,12 +62,6 @@ jobs:
       - uses: cachix/install-nix-action@a49548c11d9846ad46ecc0115273879b045f001c # v31
         with:
           github_access_token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Generate worker matrix
-        id: pool
-        env:
-          WORKERS: ${{ inputs.worker_count }}
-        run: |
-          python3 .ci-tools/flake-ci/lib/nix-remote-workers.py matrix --count "$WORKERS" >> "$GITHUB_OUTPUT"
       - name: Evaluate all consumer Nix checks and derive full DAG
         id: plan
         env:
@@ -89,6 +86,26 @@ jobs:
           python3 .ci-tools/flake-ci/lib/flake-test-packages.py plan \
             --system "$(jq -er .system ci-plan/config.json)" \
             --output ci-plan/test-packages.json
+      # A restored store tells whether there is anything to build. Most runs
+      # after a relock have little, and builders for them only wait and use up
+      # the account's concurrent jobs.
+      - name: Restore Nix store read-only
+        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
+        with:
+          primary-key: remote-${{ steps.plan.outputs.cache_prefix }}-${{ inputs.cache_namespace && format('{0}-', inputs.cache_namespace) || '' }}${{ github.sha }}
+          restore-prefixes-first-match: |
+            remote-${{ steps.plan.outputs.cache_prefix }}-${{ inputs.cache_namespace && format('{0}-', inputs.cache_namespace) || '' }}
+            remote-${{ steps.plan.outputs.cache_family }}-
+          save: false
+      - name: Size the builder pool by what is left to build
+        id: pool
+        env:
+          WORKERS: ${{ inputs.worker_count }}
+          LOCAL_BELOW: ${{ inputs.local_below }}
+        run: |
+          python3 .ci-tools/flake-ci/lib/flake-check-dag.py pending \
+            --plan ci-plan/plan.json --test-packages ci-plan/test-packages.json \
+            --workers "$WORKERS" --local-below "$LOCAL_BELOW" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: remote-nix-plan-${{ inputs.worker_count }}${{ inputs.artifact_namespace && format('-{0}', inputs.artifact_namespace) || '' }}
@@ -98,25 +115,55 @@ jobs:
   worker:
     name: Nix builder ${{ matrix.index }}
     needs: plan
+    if: needs.plan.outputs.builders != '0'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      # Reading whether this run's scheduler still accepts builders.
+      actions: read
     timeout-minutes: 65
     strategy:
       fail-fast: false
       matrix:
         index: ${{ fromJSON(needs.plan.outputs.workers) }}
     steps:
+      # Builder jobs can queue for longer than the scheduler waits for them. A
+      # builder that starts after discovery ended is never used, but the gate
+      # would wait for its startup lease to expire. Any doubt keeps it.
+      - name: Check that the scheduler still accepts builders
+        id: pool
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCHEDULER: Nix DAG scheduler / ${{ inputs.worker_count }} builders
+        run: |
+          set -uo pipefail
+          jobs="$(gh api --paginate --slurp \
+            "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100")" || jobs='[]'
+          closed="$(jq -r --arg name "$SCHEDULER" '
+            [.[].jobs[]? | select(.name | endswith($name))
+              | .status == "completed" or any(.steps[]?;
+                  .name == "Discover authenticated ssh-ng workers" and .status == "completed")]
+            | length > 0 and all' <<< "$jobs")" || closed=false
+          echo "closed=$closed" >> "$GITHUB_OUTPUT"
+          if [ "$closed" = true ]; then
+            echo "::notice::Builder ${{ matrix.index }} started after the scheduler stopped waiting; not needed."
+          fi
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        if: steps.pool.outputs.closed != 'true'
         with:
           repository: matthis-k/phenix-flake-ci
           ref: ${{ inputs.library_ref }}
           path: .ci-tools/flake-ci
           persist-credentials: false
       - uses: cachix/install-nix-action@a49548c11d9846ad46ecc0115273879b045f001c # v31
+        if: steps.pool.outputs.closed != 'true'
         with:
           github_access_token: ${{ secrets.GITHUB_TOKEN }}
           extra_nix_config: |
             trusted-users = root runner
       - name: Assign unique ephemeral host identity
+        if: steps.pool.outputs.closed != 'true'
         id: node
         env:
           COUNT: ${{ inputs.worker_count }}
@@ -128,6 +175,7 @@ jobs:
             --run-id "$RUN_ID" --attempt "$ATTEMPT" \
             --count "$COUNT" --index "$INDEX" >> "$GITHUB_OUTPUT"
       - name: Connect worker and enable Tailscale SSH
+        if: steps.pool.outputs.closed != 'true'
         uses: tailscale/github-action@v4
         with:
           authkey: ${{ secrets.TS_AUTHKEY }}
@@ -137,6 +185,7 @@ jobs:
           hostname: ${{ steps.node.outputs.hostname }}
           args: --ssh
       - name: Serve derivations until coordinator signals completion
+        if: steps.pool.outputs.closed != 'true'
         run: python3 .ci-tools/flake-ci/lib/nix-remote-workers.py hold --timeout 3600 --startup-timeout 360
 
   coordinator:
@@ -193,6 +242,7 @@ jobs:
         id: node
         run: echo "hostname=fc-${{ github.run_id }}-${{ github.run_attempt }}-n${{ inputs.worker_count }}-ctl" >> "$GITHUB_OUTPUT"
       - name: Join same tailnet
+        if: needs.plan.outputs.builders != '0'
         uses: tailscale/github-action@v4
         with:
           authkey: ${{ secrets.TS_AUTHKEY }}
@@ -200,7 +250,13 @@ jobs:
           audience: ${{ secrets.TS_AUDIENCE }}
           tags: tag:phenix-ci
           hostname: ${{ steps.node.outputs.hostname }}
+      - name: Build on this runner alone
+        if: needs.plan.outputs.builders == '0'
+        run: |
+          : > ci-plan/machines
+          echo '{}' > ci-plan/hosts.json
       - name: Discover authenticated ssh-ng workers
+        if: needs.plan.outputs.builders != '0'
         env:
           COUNT: ${{ inputs.worker_count }}
           SLOTS: ${{ inputs.slots_per_worker }}
@@ -235,6 +291,14 @@ jobs:
           python3 .ci-tools/flake-ci/lib/flake-check-dag.py verify \
             --plan ci-plan/plan.json --graph ci-plan/graph.json \
             --evidence ci-result/evidence.json
+      # The post-job save trims the store to its size limit first. Root what was
+      # built, so it drops downloads instead.
+      - name: Keep built outputs in the saved store
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        run: |
+          python3 .ci-tools/flake-ci/lib/flake-check-dag.py retain \
+            --graph ci-plan/graph.json --roots ci-cache-roots
       - name: Publish verified outputs to shared Nix store (trusted runs only)
         if: ${{ github.event_name != 'pull_request' && vars.NIX_BINARY_CACHE_DESTINATION != '' }}
         env:
@@ -244,7 +308,7 @@ jobs:
             --plan ci-plan/plan.json --graph ci-plan/graph.json \
             --evidence ci-result/evidence.json --to "$DESTINATION"
       - name: Release ephemeral workers
-        if: always()
+        if: always() && needs.plan.outputs.builders != '0'
         run: |
           python3 .ci-tools/flake-ci/lib/nix-remote-workers.py stop \
             --hosts ci-plan/hosts.json \
@@ -322,12 +386,17 @@ jobs:
         env:
           PLAN: ${{ needs.plan.result }}
           WORKERS: ${{ needs.worker.result }}
+          BUILDERS: ${{ needs.plan.outputs.builders }}
           COORDINATOR: ${{ needs.coordinator.result }}
           TESTS: ${{ needs.test.result }}
           TEST_COUNT: ${{ needs.plan.outputs.test_count }}
         run: |
           test "$PLAN" = success
-          test "$WORKERS" = success
+          if [ "$BUILDERS" = 0 ]; then
+            test "$WORKERS" = skipped
+          else
+            test "$WORKERS" = success
+          fi
           test "$COORDINATOR" = success
           if [ "$TEST_COUNT" = 0 ]; then
             test "$TESTS" = skipped

@@ -43,6 +43,16 @@ let
   legacy = render { };
   remote = withBuild { backend = "remote"; };
   local = withBuild { backend = "local"; };
+  tiered = withBuild { backend = "remote"; pullRequests = "quick"; };
+  tieredLocal = withBuild { backend = "local"; pullRequests = "quick"; };
+  promoted = args: render ({
+    build = { };
+    inherit repository;
+    branches = [ "dev" "main" ];
+    libraryRef = sha;
+    promoteMain = true;
+  } // args);
+  quickRun = "github.event_name == 'pull_request' && github.base_ref != 'main'";
   # The part of the workflow from a job's header to the next job.
   section = id: text: builtins.head (builtins.split "\n  [a-z-]+:\n" (builtins.elemAt (builtins.split "\n  ${id}:\n" text) 2));
 in
@@ -85,6 +95,32 @@ in
     assert has "cancel-in-progress: .\\{\\{ github.event_name == 'pull_request' }}" remote;
     true;
 
+  quickPullRequestsUseOneHostedJobWithoutSecrets =
+    assert has "flake-local-dag.yml@${sha}" (section "build-quick" tiered);
+    assert has "tier: \"quick\"" (section "build-quick" tiered);
+    assert has "&& ${quickRun} }}" (section "build-quick" tiered);
+    assert !(has "id-token" (section "build-quick" tiered));
+    assert !(has "secrets" (section "build-quick" tiered));
+    assert has "&& !\\(${quickRun}\\) &&" (section "build" tiered);
+    assert has "&& !\\(${quickRun}\\) &&" (section "build-untrusted" tiered);
+    assert !(has "tier:" (section "build" tiered));
+    assert !(has "build-quick" remote);
+    true;
+
+  gateTellsQuickAndFullRunsApart =
+    assert has "\\{\\{ ${quickRun} && 'quick' \\|\\| 'full' }}' == quick" tiered;
+    assert has "needs.build-quick.result }}' == success ]]             \\[\\[ '.\\{\\{ needs.build.result }}' == skipped ]]             \\[\\[ '.\\{\\{ needs.build-untrusted.result }}' == skipped" tiered;
+    assert has "else             \\[\\[ '.\\{\\{ needs.build-quick.result }}' == skipped" tiered;
+    assert has "- build       - build-quick" tieredLocal;
+    true;
+
+  promotedMainStartsNoRunButStaysTrusted =
+    assert has "branches:       - \"dev\"   workflow_dispatch" (promoted { });
+    assert has "github.ref == 'refs/heads/main'" (promoted { });
+    assert invalid (promoted { branches = [ "main" ]; });
+    assert invalid (render { promoteMain = true; });
+    true;
+
   localBackendIsOneJobForEveryRun =
     assert has "flake-local-dag.yml@${sha}" local;
     assert !(has "build-untrusted" local);
@@ -119,6 +155,7 @@ in
     assert invalid (withBuild { backend = "remote"; cacheSize = "lots"; });
     assert invalid (withBuild { backend = "remote"; extra = true; });
     assert invalid (withBuild { config = "../outside.nix"; });
+    assert invalid (withBuild { pullRequests = "fast"; });
     assert invalid (render { build = { }; libraryRef = sha; branches = [ "dev" ]; });
     assert invalid (render { build = { }; inherit repository; branches = [ "dev" ]; });
     true;

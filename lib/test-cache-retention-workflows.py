@@ -95,6 +95,12 @@ class CacheRetentionWorkflowTests(unittest.TestCase):
         self.assertIn("local-${{ steps.plan.outputs.cache_family }}-", local)
         self.assertIn("remote-${{ steps.plan.outputs.cache_family }}-", local)
 
+    def test_every_store_writer_roots_built_outputs_before_trimming(self):
+        for name in ("flake-nix-builders.yml", "flake-local-dag.yml"):
+            source = (ROOT / ".github" / "workflows" / name).read_text()
+            self.assertEqual(source.count("flake-check-dag.py retain"), 1, name)
+            self.assertLess(source.index("flake-check-dag.py verify"), source.index("flake-check-dag.py retain"))
+
     def test_builders_outlive_a_long_coordinator(self):
         remote = (ROOT / ".github" / "workflows" / "flake-nix-builders.yml").read_text()
         self.assertIn("hold --timeout 3600", remote)

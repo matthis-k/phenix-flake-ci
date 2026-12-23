@@ -17,13 +17,17 @@ on:
       cache_max_store_size_linux:
         type: string
         default: "4G"
+      tier:
+        description: quick leaves out the consumer's deferredChecks; full builds every check
+        type: string
+        default: full
 
 permissions:
   contents: read
 
 jobs:
   exact-head:
-    name: Full Nix DAG and evidence (untrusted)
+    name: ${{ inputs.tier == 'quick' && 'Quick checks' || 'Full Nix DAG and evidence (untrusted)' }}
     runs-on: ubuntu-24.04
     # Removing a branch's older stores needs actions: write. Pull requests from
     # forks get a read-only token regardless and never save.
@@ -45,17 +49,18 @@ jobs:
       - uses: cachix/install-nix-action@a49548c11d9846ad46ecc0115273879b045f001c # v31
         with:
           github_access_token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Evaluate full exact-head check inventory and dependency DAG
+      - name: Evaluate exact-head check inventory and dependency DAG
         id: plan
         shell: bash
         env:
           CONFIG_FILE: ${{ inputs.config }}
+          TIER: ${{ inputs.tier }}
         run: |
           set -euo pipefail
           mkdir -p ci-plan
           nix eval --json --file "$CONFIG_FILE" > ci-plan/config.json
           python3 .ci-tools/flake-ci/lib/flake-check-plan.py plan \
-            --config ci-plan/config.json --output ci-plan/plan.json
+            --config ci-plan/config.json --tier "$TIER" --output ci-plan/plan.json
           python3 .ci-tools/flake-ci/lib/flake-check-dag.py analyze \
             --plan ci-plan/plan.json --output ci-plan/graph.json
           prefix="$(jq -er .cachePrefix ci-plan/plan.json)"
@@ -95,6 +100,14 @@ jobs:
           python3 .ci-tools/flake-ci/lib/flake-check-dag.py verify \
             --plan ci-plan/plan.json --graph ci-plan/graph.json \
             --evidence ci-evidence/evidence.json
+      # The post-job save trims the store to its size limit first. Root what was
+      # built, so it drops downloads instead.
+      - name: Keep built outputs in the saved store
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        run: |
+          python3 .ci-tools/flake-ci/lib/flake-check-dag.py retain \
+            --graph ci-plan/graph.json --roots ci-cache-roots
       - name: Preserve plan, graph and realized outputs for comparison
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

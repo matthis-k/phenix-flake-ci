@@ -30,6 +30,9 @@
   independentInputs ? [ ],
   # Repository-relative JSON file listing rule 5 exceptions.
   exceptionsFile ? null,
+  # Siblings that only build and check others and never ship in a product.
+  # Rule 5 ignores which revision of these a repository pins.
+  toolingRepos ? [ ],
   # Also check revisions in `uses:` lines of .github/workflows.
   scanWorkflows ? true,
   description ? "Pins follow the lifecycle rules",
@@ -71,6 +74,7 @@ let
         sharedInput
         independentInputs
         exceptionsFile
+        toolingRepos
         scanWorkflows
         ;
     }

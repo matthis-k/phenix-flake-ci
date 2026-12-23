@@ -249,6 +249,76 @@ def verify_command(args):
     print(f"PASS: {len(checks)} checked derivations, complete exact-head DAG evidence")
 
 
+def built_here(derivations):
+    """Outputs of these derivations that no binary cache can supply.
+
+    A store path downloaded from a cache carries that cache's signature. One
+    built by this run, by its builders or by an earlier run does not.
+    """
+    drvs = [drv for drv in sorted(derivations) if Path(drv).exists()]
+    outputs = set()
+    for start in range(0, len(drvs), 500):
+        outputs.update(planner.run_command(
+            ["nix-store", "--query", "--outputs", *drvs[start:start + 500]]).splitlines())
+    present = sorted(path for path in outputs if STORE.fullmatch(path) and Path(path).exists())
+    if not present:
+        return {}
+    info = json.loads(subprocess.run(
+        ["nix", "path-info", "--json", "--json-format", "2", "--stdin"], input="\n".join(present) + "\n",
+        text=True, check=True, stdout=subprocess.PIPE).stdout)
+    # Format 2 nests the map and keys it by store-relative names.
+    info = info.get("info", info)
+    return {
+        path if path.startswith("/nix/store/") else f"/nix/store/{path}": item["narSize"]
+        for path, item in info.items() if item and not item.get("signatures")
+    }
+
+
+def retain_command(args):
+    """Protect what these derivations built from the cache's size limit.
+
+    Saving the store first deletes unprotected paths until it fits. Without
+    roots Nix picks any path, so a large store lost its own builds and kept
+    downloads, and the next run rebuilt everything.
+    """
+    if args.graph:
+        derivations = json.loads(Path(args.graph).read_text())["derivationDependencies"]
+    else:
+        top = planner.run_command(["nix", "path-info", "--derivation", *args.installables]).splitlines()
+        derivations = [path for path in planner.run_command(
+            ["nix-store", "--query", "--requisites", *top]).splitlines() if path.endswith(".drv")]
+    kept = built_here(derivations)
+    roots = Path(args.roots).resolve()
+    roots.mkdir(parents=True, exist_ok=True)
+    paths = sorted(kept)
+    for start in range(0, len(paths), 500):
+        subprocess.run(["nix-store", "--realise", "--add-root", str(roots / f"built-{start:05d}"),
+                        *paths[start:start + 500]], check=True, stdout=subprocess.DEVNULL)
+    print(f"Kept {len(paths)} built outputs for the cache, {sum(kept.values()) / 1e9:.2f} GB")
+
+
+PENDING = re.compile(r"^(?:this|these (\d+)) derivations? will be built:$", re.MULTILINE)
+
+
+def pending_command(args):
+    """Count the derivations Nix still has to build, and size the builder pool."""
+    plan = json.loads(Path(args.plan).read_text())
+    planner.validate_plan(plan)
+    targets = [f".#checks.{plan['system']}.{name}" for name in sorted(plan["checks"])]
+    if args.test_packages:
+        tests = json.loads(Path(args.test_packages).read_text())["tests"]
+        targets += [f'.#packages.{plan["system"]}."test.{name}"' for name in sorted(tests)]
+    report = subprocess.run(["nix", "build", "--dry-run", *targets], text=True,
+                            check=True, stderr=subprocess.PIPE).stderr
+    found = PENDING.search(report)
+    pending = int(found[1] or 1) if found else 0
+    workers = args.workers if pending >= args.local_below else 0
+    print(f"{pending} derivations to build: "
+          + (f"{workers} builders" if workers else "building on the scheduler itself"), file=sys.stderr)
+    print(f"count={workers}")
+    print("workers=" + json.dumps(list(range(1, workers + 1)), separators=(",", ":")))
+
+
 def publish_command(args):
     """Publish only outputs that passed complete exact-head DAG verification."""
     verify_command(args)
@@ -294,6 +364,18 @@ def main():
     d.add_argument("--evidence", required=True)
     d.add_argument("--to", required=True, help="Trusted writable Nix store URI")
     d.set_defaults(func=publish_command)
+    e = subs.add_parser("retain")
+    source = e.add_mutually_exclusive_group(required=True)
+    source.add_argument("--graph")
+    source.add_argument("--installables", nargs="+")
+    e.add_argument("--roots", required=True, help="Directory for the GC roots")
+    e.set_defaults(func=retain_command)
+    f = subs.add_parser("pending")
+    f.add_argument("--plan", required=True)
+    f.add_argument("--test-packages")
+    f.add_argument("--workers", type=int, required=True)
+    f.add_argument("--local-below", type=int, required=True)
+    f.set_defaults(func=pending_command)
     args = parser.parse_args()
     try:
         args.func(args)

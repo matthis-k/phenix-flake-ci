@@ -63,6 +63,7 @@ let
         inherit build;
         repository = github.repository or null;
         branches = github.branches or [ (github.mainBranch or "main") ];
+        promoteMain = github.promoteMain or false;
         libraryRef = github.libraryRef or null;
         nixCache = github.nixCache or null;
         pullRequestJobs = github.pullRequestJobs or null;

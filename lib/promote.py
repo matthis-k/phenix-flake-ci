@@ -4,8 +4,9 @@
 Refuses unless:
   - the commit is on the source branch (normally dev),
   - the target branch (normally main) is an ancestor of the commit, and
-  - the checks the source branch's rules require passed for the commit: either on
-    the pull request whose merge produced it, or on the commit itself.
+  - every workflow the commit's push to the source branch started passed, and
+    those runs include the checks the source branch's rules require. Checks on
+    the pull request do not count: they may be the quick tier only.
 
 The pin check (rule 3 for the target branch) runs separately in the workflow,
 because it needs the repository's own configuration.
@@ -72,37 +73,49 @@ def required_checks(gh, branch: str) -> list[str]:
     return names
 
 
-def passed_checks(gh, sha: str) -> dict[str, str]:
-    """Latest conclusion per check name (check runs and commit statuses)."""
-    result: dict[str, tuple[str, str]] = {}
-    for run in gh.get_all(f"commits/{sha}/check-runs", "check_runs"):
-        stamp = run.get("completed_at") or run.get("started_at") or ""
-        name = run["name"]
-        if name not in result or stamp > result[name][0]:
-            result[name] = (stamp, run.get("conclusion") or run.get("status") or "")
-    status = gh.get(f"commits/{sha}/status") or {}
-    for s in status.get("statuses", []):
-        name = s["context"]
-        if name not in result:
-            result[name] = (s.get("updated_at", ""), s.get("state", ""))
-    return {k: v[1] for k, v in result.items()}
+def source_runs(gh, sha: str, source: str) -> list[dict]:
+    """Newest run of every workflow that a push of this commit to source started.
+
+    A manual run on source replaces the push run of the same workflow. Manual
+    runs of other workflows, such as this promotion, are not evidence.
+    """
+    query = urllib.parse.urlencode({"head_sha": sha, "branch": source})
+    runs = [r for r in gh.get_all(f"actions/runs?{query}", "workflow_runs")
+            if r.get("head_sha") == sha and r.get("head_branch") == source
+            and r.get("event") in ("push", "workflow_dispatch")]
+    pushed = {r["workflow_id"] for r in runs if r["event"] == "push"}
+    newest: dict[int, dict] = {}
+    for run in runs:
+        workflow = run["workflow_id"]
+        if workflow in pushed and (workflow not in newest or run["id"] > newest[workflow]["id"]):
+            newest[workflow] = run
+    return sorted(newest.values(), key=lambda r: r["name"])
 
 
 def evidence(gh, sha: str, source: str, needed: list[str]) -> str:
-    """Return a description of the evidence or raise Refused."""
-    candidates = []
-    for pr in gh.get(f"commits/{sha}/pulls") or []:
-        if pr.get("merged_at") and pr["base"]["ref"] == source and pr.get("merge_commit_sha") == sha:
-            candidates.append((f"PR #{pr['number']} head {pr['head']['sha'][:12]}", pr["head"]["sha"]))
-    candidates.append((f"commit {sha[:12]}", sha))
+    """Return a description of the evidence or raise Refused.
+
+    A pull request may run only the quick tier, so its checks are not evidence.
+    """
+    runs = source_runs(gh, sha, source)
+    if not runs:
+        raise Refused(f"CI did not run for {sha[:12]} on {source}")
     problems = []
-    for label, target in candidates:
-        got = passed_checks(gh, target)
-        missing = [n for n in needed if got.get(n) != "success"]
-        if not missing:
-            return label
-        problems.append(f"{label}: " + ", ".join(f"{n}={got.get(n, 'missing')}" for n in missing))
-    raise Refused("required checks did not pass: " + "; ".join(problems))
+    for run in runs:
+        if run.get("status") != "completed":
+            problems.append(f"{run['name']} is {run.get('status')}; wait for it")
+        elif run.get("conclusion") == "cancelled":
+            problems.append(f"{run['name']} was cancelled; re-run it or promote a newer commit")
+        elif run.get("conclusion") not in ("success", "skipped", "neutral"):
+            problems.append(f"{run['name']}={run.get('conclusion')}")
+    if not problems:
+        passed = {job["name"] for run in runs
+                  for job in gh.get_all(f"actions/runs/{run['id']}/jobs", "jobs")
+                  if job.get("conclusion") == "success"}
+        problems = [f"{name}=missing" for name in needed if name not in passed]
+    if problems:
+        raise Refused(f"full CI on {source} did not pass for {sha[:12]}: " + "; ".join(problems))
+    return f"{source} runs: " + ", ".join(run["name"] for run in runs)
 
 
 def verify(gh, commit: str, source: str, target: str) -> str | None:
@@ -123,7 +136,7 @@ def verify(gh, commit: str, source: str, target: str) -> str | None:
     if not needed:
         raise Refused(f"no required checks are configured for {source}; refusing to promote without evidence")
     label = evidence(gh, sha, source, needed)
-    print(f"evidence: {', '.join(needed)} passed on {label}", file=sys.stderr)
+    print(f"evidence: {', '.join(needed)} passed; {label}", file=sys.stderr)
     return sha
 
 

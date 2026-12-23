@@ -252,6 +252,53 @@ class Consistency(unittest.TestCase):
         self.assertEqual((f.repo, f.location), ("app-ui", "Cargo.lock"))
         self.assertIn("pins app-lib cccccccccccc, but app selects aaaaaaaaaaaa", f.message)
 
+    def drifted(self, change, **config):
+        """app-ui pins app-lib C, the root selects A; change() edits tree C."""
+        self.root_lock({"app-lib": gh("app-lib", A), "app-ui": gh("app-ui", B)}, {"app-lib": "app-lib", "app-ui": "app-ui"})
+        self.tree("app-lib", A)
+        self.tree("app-lib", C)
+        self.tree("app-ui", B, cargo=("app-lib", C))
+        for rev in (A, C):
+            d = self.trees[("app-lib", rev)]
+            (d / "src").mkdir()
+            (d / "src/lib.rs").write_text("pub fn a() {}\n")
+            (d / "flake.nix").write_text(f'x = "{A}";\n')
+        change(self.trees[("app-lib", C)])
+        notes = []
+        findings, _ = pp.check_consistency(cfg(**config), self.root, "app", [], fetch=self.fetch, notes=notes)
+        return findings, notes
+
+    def test_pins_that_differ_only_in_tooling_agree(self):
+        def tooling(d):
+            (d / ".github/workflows").mkdir(parents=True)
+            (d / ".github/workflows/ci.yml").write_text("x")
+            (d / "README.md").write_text("x")
+            (d / "flake.lock").write_text("{}")
+            (d / "flake.nix").write_text(f'x = "{B}";\n')
+        findings, notes = self.drifted(tooling)
+        self.assertEqual(findings, [])
+        self.assertIn("same product as the selected", notes[0])
+
+    def test_any_product_change_still_fails(self):
+        changes = {
+            "source": lambda d: (d / "src/lib.rs").write_text("pub fn b() {}\n"),
+            "new file": lambda d: (d / "src/new.rs").write_text(""),
+            "mode": lambda d: (d / "src/lib.rs").chmod(0o755),
+            "flake": lambda d: (d / "flake.nix").write_text("other"),
+        }
+        for name, change in changes.items():
+            with self.subTest(name):
+                self.tearDown(); self.setUp()
+                self.assertEqual(len(self.drifted(change)[0]), 1)
+
+    def test_the_shared_pins_lock_is_product(self):
+        lock = lambda d: (d / "flake.lock").write_text("{}")
+        self.assertEqual(len(self.drifted(lock, sharedInput="app-lib")[0]), 1)
+
+    def test_tooling_repositories_may_differ(self):
+        change = lambda d: (d / "src/lib.rs").write_text("other")
+        self.assertEqual(self.drifted(change, toolingRepos=["app-lib"])[0], [])
+
     def test_listed_exception_passes_and_is_reported_used(self):
         self.root_lock({"app-lib": gh("app-lib", A), "app-ui": gh("app-ui", B)}, {"app-lib": "app-lib", "app-ui": "app-ui"})
         self.tree("app-lib", A)

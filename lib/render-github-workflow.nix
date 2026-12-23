@@ -23,6 +23,9 @@
   build ? null,
   repository ? null,
   branches ? [ mainBranch ],
+  # mainBranch only receives commits the promotion workflow verified, so a push
+  # to it starts no run. It stays trusted for manual runs.
+  promoteMain ? false,
   libraryRef ? null,
 }:
 let
@@ -60,11 +63,11 @@ let
       null
     else
       import ./render-build-jobs.nix {
-        inherit repository branches libraryRef build draftCondition;
+        inherit repository branches mainBranch libraryRef build draftCondition;
       };
   safePath = path: isString path && match "[A-Za-z0-9_./*?+-]+" path != null && match "/.*" path == null && !(elem ".." (builtins.filter isString (builtins.split "/" path)));
   optionsValid =
-    isBool runDrafts && isBool locked && isList pullRequestPaths && builtins.all safePath pullRequestPaths
+    isBool runDrafts && isBool locked && isBool promoteMain && isList pullRequestPaths && builtins.all safePath pullRequestPaths
     && isAttrs jobOptions && builtins.all (id: elem id jobIds) (attrNames jobOptions)
     && builtins.all (opts: isAttrs opts
       && builtins.all (key: elem key [ "runnerProfile" "artifacts" ]) (attrNames opts)
@@ -107,6 +110,13 @@ let
       fail "GitHub pullRequestJobs contains an unknown CI stage"
     else if !(builtins.all (job: !(elem job.id pullRequestJobs) || builtins.all (need: elem need pullRequestJobs) job.needs) jobs) then
       fail "GitHub pullRequestJobs must include every dependency of the selected jobs"
+    else
+      true;
+
+  pushBranches = if promoteMain then filter (branch: branch != mainBranch) branches else branches;
+  promoteMainValid =
+    if promoteMain && (buildLayer == null || pushBranches == [ ]) then
+      fail "GitHub promoteMain needs a build layer and a branch other than `${mainBranch}` to verify commits on"
     else
       true;
 
@@ -412,7 +422,7 @@ let
   ] ++ (if pullRequestPaths == [ ] then [ ] else [ "    paths:" ] ++ map (path: "      - ${yaml path}") pullRequestPaths) ++ [
     "  push:"
     "    branches:"
-  ] ++ map (branch: "      - ${yaml branch}") branches ++ [
+  ] ++ map (branch: "      - ${yaml branch}") pushBranches ++ [
     "  workflow_dispatch:"
     ""
     "permissions:"
@@ -447,6 +457,7 @@ assert optionsValid || fail "invalid GitHub job options, paths, or boolean polic
 assert nixCacheValid;
 assert pullRequestJobsValid;
 assert impactValid;
+assert promoteMainValid;
 if !validOutputName then
   fail "GitHub outputName must be a simple flake output identifier"
 else if jobs == [ ] then

@@ -37,6 +37,11 @@ class LocalDagWorkflowTest(unittest.TestCase):
         self.assertNotIn("matrix:", text)
         self.assertNotIn("flake-check-plan.py build", text)
 
+    def test_full_tier_is_the_default(self):
+        text = WORKFLOW.read_text()
+        self.assertIn("        type: string\n        default: full\n", text)
+        self.assertIn('--tier "$TIER"', text)
+
 
 if __name__ == "__main__":
     unittest.main()

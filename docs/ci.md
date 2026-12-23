@@ -64,17 +64,56 @@ then select it by name.
 
 Options:
 
+- `pullRequests = "quick"` builds the [quick tier](#tiers) for pull requests.
+  Defaults to `"full"`.
 - `remote = { workers = 4; slotsPerWorker = 2; credentials = "oidc"; }`
   (defaults shown; `credentials = "authkey"` uses `TS_AUTHKEY` instead).
 - `untrustedBackend`, used for forks. Defaults to `dag` when `backend` needs
   secrets, otherwise to `backend`.
 - `cacheSize`, the largest store kept per branch. Defaults to `4G`.
 
+## Tiers
+
+A repository with slow checks can split them:
+
+| Tier | Builds | Used for |
+| --- | --- | --- |
+| quick | every check except `deferredChecks`, in one hosted job | pull requests into any branch but `mainBranch` |
+| full | every check, on `backend` | everything else |
+
+Turn it on in the declaration and name the slow checks in the check
+configuration:
+
+```nix
+# ci.github
+build.pullRequests = "quick";
+promoteMain = true;
+
+# ci/flake-check-config.nix
+deferredChecks = [ "integration" ];
+```
+
+- A new check is quick until you defer it. Unknown names fail in both tiers.
+- Defer a check when it is slow and mostly repeats what quick checks cover.
+  Keep a check that often finds real mistakes.
+- The quick tier uses no builders, so it does not queue for them, and no
+  secrets, so forks take the same path.
+- Move the repository's `promote-main.yml` to the same `phenix-flake-ci` commit
+  in the change that turns this on. Older revisions accept the pull request's
+  gate as evidence, which may now be the quick tier.
+- A notice on the run lists what was left out. The full run on `dev` builds it,
+  and [promotion](lifecycle.md#release) requires that run.
+
+`promoteMain = true` starts no run for pushes to `mainBranch`. Use it when
+`main` moves only through the promotion workflow, which already requires the
+full run on the same commit. Manual runs on `main` still work.
+
 ## Trust
 
 | Run | Backend | Cache |
 | --- | --- | --- |
 | Push or manual run on `branches` | `backend` | restores, then saves |
+| Pull request, with `pullRequests = "quick"` | one hosted job | restores only |
 | Pull request from a branch in this repository | `backend` | restores only |
 | Pull request from a fork, or a manual run elsewhere | `untrustedBackend` | restores only |
 
@@ -91,31 +130,66 @@ tailnet set up as in [distributed Nix builders](distributed-nix-builders.md).
 
 Builder jobs queue when the account runs out of concurrent jobs. The
 coordinator then builds with the builders that started within five minutes, or
-alone, and warns. A builder that joins but fails its Nix store check fails the
-run. A builder nobody claimed retires without failing.
+alone, and warns. A builder that joins in time but fails its Nix store check
+fails the run. A builder that starts later than that is not needed: it stops at
+once, and never fails or delays the gate.
+
+The plan job restores the warm store and counts what is left to build. With
+fewer than 24 missing derivations the scheduler builds them itself and starts
+no builders.
+
+Otherwise a run occupies `workers` + 1 jobs while it builds. The limit on concurrent
+jobs is shared by every repository of the account, so more workers can make CI
+slower overall.
 
 ## Caches
 
-With the `remote` and `local` backends, pushes to `dev` and `main` each keep
+With the `remote` and `local` backends, every branch whose pushes run CI keeps
 one warm Nix store. After saving a new store, a run removes the older stores
 of its own branch. Two stores fit in GitHub's 10 GB per repository at the
-default `cacheSize`. The `dag` backend also saves a store scoped to the pull
+default `cacheSize`. Saving trims the store to `cacheSize` first; a run roots
+what it built, so the trim drops downloads and never a build result. The `dag`
+backend also saves a store scoped to the pull
 request, so its shard jobs can share the frontier they built.
 
 A pull request restores from its own scope first, then from its base branch,
 then from the default branch. A branch made from `dev` therefore starts with
 `dev`'s store, and its run only builds what changed.
 
+### Builds outside the checks
+
+A workflow that needs a build for something other than a check, such as a VM
+test with screenshots or a benchmark, starts from CI's store with the
+`cached-build` action instead of `nix build`:
+
+```yaml
+- uses: cachix/install-nix-action@<sha>
+- uses: matthis-k/phenix-flake-ci/cached-build@<sha>
+  with:
+    installables: .#qt-verification
+    out-link: result
+```
+
+If the checks do not build those outputs, set `name`. Pushes to `dev` then keep
+a separate store under that name, which needs `actions: write`. All stores
+share GitHub's 10 GB per repository.
+
+A store only helps when the build inputs stay the same. Give each derivation
+only the files it compiles, and do not embed the commit in a build that tests
+use: either one makes every commit rebuild everything.
+
 ## The gate
 
 `gate` passes only when every maintenance job passed and the build path this
-run was meant to take passed. The other build path must have been skipped. A
+run was meant to take passed. Every other build path must have been skipped. A
 skipped build never counts as a pass.
 
 Require `gate` in the `dev-policy` ruleset. Changing the backend never
 changes the required check.
 
-Runs on `branches` are never cancelled, so every merge leaves a warm store.
+A run on `branches` is never cancelled once it started, so merges leave a warm
+store. GitHub keeps only the newest waiting run, so of several quick merges
+only the last may get one.
 A newer push to a pull request cancels its older run.
 
 ## Runnable test packages
