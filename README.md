@@ -4,7 +4,7 @@
 
 `mkCi` defines semantic CI suites. `mkMaintenance` remains the generic command graph for repository-specific validation, fixes, and hooks.
 
-The [branch and pin lifecycle](docs/lifecycle.md) is the shared branch, PR, pin and release policy for Phenix repositories. `mkPinPolicyCommand` checks it, the `promote.yml` workflow fast-forwards `main` and `lib/rulesets.py` proposes the matching GitHub rulesets.
+[CI for a Phenix repository](docs/ci.md) is the uniform CI interface: what gets built, which source checks run, and how. The [branch and pin lifecycle](docs/lifecycle.md) is the shared branch, PR, pin and release policy for Phenix repositories. `mkPinPolicyCommand` checks it, the `promote.yml` workflow fast-forwards `main` and `lib/rulesets.py` proposes the matching GitHub rulesets.
 
 ## Declarative executable tests
 
@@ -455,14 +455,10 @@ case against the distributed DAG to determine if fan-out actually wins.
 For integration with established flake modules, evaluation tools and caches, see [Nix ecosystem integrations](docs/nix-ecosystem.md).
 
 
-The library can generate a pinned GitHub Actions caller from a Nix policy. The
-same consumer flake still owns its checks. Choose `matrix`, `nix-dag`, or
-`nix-remote`, then render the thin workflow with `mkFlakeCiWorkflow`. The
-remote backend is restricted to trusted push/manual triggers. It never enables
-remote execution for untrusted pull requests.
-
-See [backend configuration](docs/ci-backends.md) for a complete example,
-credential policy, local execution and verification.
+A repository's CI is one generated workflow with one required check, `gate`.
+Flake checks say what gets built and tested, `mkMaintenance` commands are the
+cheap source checks, and `ci.github.build` picks how the checks get built.
+See [CI for a Phenix repository](docs/ci.md).
 
 ## Architecture evidence
 

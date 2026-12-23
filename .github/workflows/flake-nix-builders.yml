@@ -1,4 +1,4 @@
-# Experimental opt-in Nix remote builders. Tailnet OIDC policy must be configured first.
+# Nix remote builders over Tailscale. Tailnet OIDC policy must be configured first.
 name: Distributed Nix remote builders
 on:
   workflow_call:
@@ -137,6 +137,11 @@ jobs:
     name: Nix DAG scheduler / ${{ inputs.worker_count }} builders
     needs: plan
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      # Removing this branch's older warm stores after saving a new one.
+      actions: write
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
@@ -159,8 +164,11 @@ jobs:
           name: remote-nix-plan-${{ inputs.worker_count }}${{ inputs.artifact_namespace && format('-{0}', inputs.artifact_namespace) || '' }}
           path: ci-plan/
       # The coordinator owns the complete realized closure; workers stay
-      # ephemeral with no independent cache writers. Only trusted push or
-      # manual workflows may invoke this backend with Tailscale credentials.
+      # ephemeral with no independent cache writers. Pushes and manual runs
+      # on protected branches save one warm store per branch and remove that
+      # branch's older stores (GitHub scopes purging to the current ref).
+      # Pull requests only restore: GitHub looks in the pull request's own
+      # scope, then its base branch, then the default branch.
       - name: Restore and save trusted remote Nix store
         uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
         with:
@@ -168,6 +176,12 @@ jobs:
           restore-prefixes-first-match: |
             remote-${{ needs.plan.outputs.cache_prefix }}-${{ inputs.cache_namespace && format('{0}-', inputs.cache_namespace) || '' }}
           gc-max-store-size-linux: ${{ inputs.cache_max_store_size_linux }}
+          save: ${{ github.event_name != 'pull_request' }}
+          purge: ${{ github.event_name != 'pull_request' }}
+          purge-prefixes: |
+            remote-${{ needs.plan.outputs.cache_prefix }}-${{ inputs.cache_namespace && format('{0}-', inputs.cache_namespace) || '' }}
+          purge-created: 0
+          purge-primary-key: never
       - name: Name coordinator uniquely for this invocation
         id: node
         run: echo "hostname=fc-${{ github.run_id }}-${{ github.run_attempt }}-n${{ inputs.worker_count }}-ctl" >> "$GITHUB_OUTPUT"

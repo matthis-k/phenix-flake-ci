@@ -48,6 +48,10 @@ let
 
   github = ci.github or { };
   githubEnabled = github.enable or false;
+  # The build layer: how every flake check is built. Declaring it makes the
+  # gate cover source checks and builds, so its name no longer says
+  # "maintenance".
+  build = github.build or null;
   githubWorkflow =
     if githubEnabled then
       renderGithubWorkflow {
@@ -55,7 +59,11 @@ let
         outputName = github.outputName or "phenix-maintenance";
         workflowName = github.workflowName or "CI";
         mainBranch = github.mainBranch or "main";
-        gateName = github.gateName or "Maintenance checks";
+        gateName = github.gateName or (if build == null then "Maintenance checks" else "gate");
+        inherit build;
+        repository = github.repository or null;
+        branches = github.branches or [ (github.mainBranch or "main") ];
+        libraryRef = github.libraryRef or null;
         nixCache = github.nixCache or null;
         pullRequestJobs = github.pullRequestJobs or null;
         prImpact = github.prImpact or null;

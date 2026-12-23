@@ -112,7 +112,7 @@ let
 in
 {
   version = "0.16.0";
-  tests = (import ./tests.nix) // (import ./test-api-tests.nix) // (import ./nix-cache-tests.nix) // (import ./github-runner-tests.nix) // (import ./flake-ci-workflow-tests.nix) // (import ./flake-ci-workflows-tests.nix) // (import ./pin-policy-tests.nix);
+  tests = (import ./tests.nix) // (import ./test-api-tests.nix) // (import ./nix-cache-tests.nix) // (import ./github-runner-tests.nix) // (import ./flake-ci-workflow-tests.nix) // (import ./flake-ci-workflows-tests.nix) // (import ./pin-policy-tests.nix) // (import ./repository-ci-tests.nix);
   inherit
     ciSchemaVersion
     maintenanceCommandGraph

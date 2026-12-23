@@ -139,6 +139,9 @@ PR, so a PR into `main` gets the `main` rules. Run it locally with
 difference. `--apply` makes the change and needs an admin token. The owner
 decides when to apply it.
 
+`dev` requires one check, `gate`, in every repository (see [CI](ci.md)).
+Apply the ruleset to a repository only after its `ci.yml` produces `gate`.
+
 ```sh
 python3 lib/rulesets.py --desired rulesets/lifecycle.json --repo matthis-k/phenix-pins
 ```
