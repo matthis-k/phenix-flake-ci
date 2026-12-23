@@ -91,9 +91,11 @@ tailnet set up as in [distributed Nix builders](distributed-nix-builders.md).
 
 ## Caches
 
-Pushes to `dev` and `main` each keep one warm Nix store. After saving a new
-store, a run removes the older stores of its own branch. Two stores fit in
-GitHub's 10 GB per repository at the default `cacheSize`.
+With the `remote` and `local` backends, pushes to `dev` and `main` each keep
+one warm Nix store. After saving a new store, a run removes the older stores
+of its own branch. Two stores fit in GitHub's 10 GB per repository at the
+default `cacheSize`. The `dag` backend also saves a store scoped to the pull
+request, so its shard jobs can share the frontier they built.
 
 A pull request restores from its own scope first, then from its base branch,
 then from the default branch. A branch made from `dev` therefore starts with

@@ -43,12 +43,13 @@ let
   cacheSize = build.cacheSize or "4G";
 
   backends = {
-    # One job builds every check in one Nix store.
+    # One job builds every check in one Nix store. Branch pushes save that
+    # store and remove the branch's older ones, so it needs `actions: write`.
     local = {
       workflow = "flake-local-dag.yml";
       trusted = false;
-      inputs = [ ];
-      permissions = [ ];
+      inputs = [ "cache_max_store_size_linux: ${toJSON cacheSize}" ];
+      permissions = [ "actions: write" ];
       secrets = [ ];
     };
     # GitHub-hosted jobs: a shared frontier, parallel shards and a join.
