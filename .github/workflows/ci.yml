@@ -1,9 +1,13 @@
 name: CI
 
+# This repository's own tests run the nix CLI against fixture flakes, so they
+# run here rather than as sandboxed flake checks. The required check is `gate`,
+# as in every repository that uses the library (docs/ci.md).
 on:
   pull_request:
   push:
     branches:
+      - dev
       - main
   workflow_dispatch:
 
@@ -12,7 +16,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   eval:
@@ -257,3 +261,13 @@ jobs:
 
       - name: Evaluate flake
         run: nix flake check --no-build
+
+  gate:
+    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    name: gate
+    needs:
+      - eval
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify all required jobs passed
+        run: '[[ "${{ needs.eval.result }}" == success ]]'
