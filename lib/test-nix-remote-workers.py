@@ -224,14 +224,26 @@ class RemoteBuildersTest(unittest.TestCase):
             sleep.assert_called_once_with(3)
             self.assertEqual(released, ["runner@100.64.1.1", "runner@100.64.1.2"])
 
-    def test_unclaimed_worker_expires_without_waiting_full_build_timeout(self):
+    def test_unclaimed_worker_retires_without_waiting_full_build_timeout(self):
         args = type("Args", (), {
             "timeout": 1800, "startup_timeout": 1,
         })()
         with mock.patch.object(remote.Path, "is_file", return_value=False), \
              mock.patch.object(remote.time, "monotonic",
-                               side_effect=[0, 0, 0, 2]):
-            with self.assertRaisesRegex(RuntimeError, "unclaimed.*expired"):
+                               side_effect=[0, 0, 0, 2]), \
+             mock.patch.object(remote.time, "sleep"):
+            remote.hold(args)  # returns: an unclaimed builder is not a failure
+
+    def test_claimed_worker_still_fails_when_never_released(self):
+        args = type("Args", (), {
+            "timeout": 2, "startup_timeout": 1,
+        })()
+        with mock.patch.object(remote.Path, "is_file",
+                               side_effect=[False, True, False, True]), \
+             mock.patch.object(remote.time, "monotonic",
+                               side_effect=[0, 0, 0, 1, 3]), \
+             mock.patch.object(remote.time, "sleep"):
+            with self.assertRaisesRegex(RuntimeError, "did not release"):
                 remote.hold(args)
 
     def test_matrix_outputs_json_for_job_matrix(self):
@@ -272,7 +284,7 @@ class RemoteBuildersTest(unittest.TestCase):
             ])
             self.assertEqual(len(json.loads(hosts.read_text())), 2)
 
-    def test_missing_remote_builder_fails_closed(self):
+    def test_missing_builders_leave_an_empty_machine_list(self):
         with tempfile.TemporaryDirectory() as directory:
             args = type("Args", (), {"count": 2, "system": "x86_64-linux", "slots": 2,
                                      "run_id": 22, "attempt": 1, "timeout": 1,
@@ -281,9 +293,54 @@ class RemoteBuildersTest(unittest.TestCase):
             with mock.patch.object(remote, "invoke", return_value=type(
                     "Result", (), {"stdout": '{"Peer":{}}'})()), \
                  mock.patch.object(remote.time, "sleep"):
-                with self.assertRaises(RuntimeError):
-                    remote.discover(args)
-            self.assertFalse(Path(args.machines).exists())
+                remote.discover(args)
+            self.assertEqual(Path(args.machines).read_text(), "")
+            self.assertEqual(json.loads(Path(args.hosts).read_text()), {})
+
+    def test_partial_discovery_lists_only_proven_builders(self):
+        with tempfile.TemporaryDirectory() as directory:
+            args = type("Args", (), {"count": 2, "system": "x86_64-linux", "slots": 2,
+                                     "run_id": 22, "attempt": 1, "timeout": 1,
+                                     "machines": str(Path(directory, "machines")),
+                                     "hosts": str(Path(directory, "hosts"))})()
+            # Only builder 1 joined the tailnet; an unrelated peer is ignored.
+            status = {"Peer": {
+                "1": {"HostName": remote.worker_name(22, 1, 2, 1),
+                      "TailscaleIPs": ["100.64.0.1"]},
+                "x": {"HostName": "unrelated", "TailscaleIPs": ["100.64.0.9"]},
+            }}
+            with mock.patch.object(remote, "invoke", return_value=type(
+                    "Result", (), {"stdout": json.dumps(status)})()), \
+                 mock.patch.object(remote, "ssh_config"), \
+                 mock.patch.object(remote.time, "sleep"):
+                remote.discover(args)
+            lines = Path(args.machines).read_text().splitlines()
+            self.assertEqual(len(lines), 1)
+            self.assertIn("runner@100.64.0.1", lines[0])
+            self.assertEqual(json.loads(Path(args.hosts).read_text()),
+                             {remote.worker_name(22, 1, 2, 1): "100.64.0.1"})
+
+    def test_build_without_builders_runs_locally(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            machines = root / "machines"
+            machines.write_text("")
+            recorder = root / "dag.py"
+            recorder.write_text(
+                "import os\n"
+                "open(os.environ['CHILD_RECORD'], 'w').write(os.environ['NIX_CONFIG'])\n")
+            record = root / "config"
+            coordinator = root / source.name
+            coordinator.write_text(source.read_text())
+            subprocess.run([sys.executable, str(coordinator), "build", "--machines", str(machines),
+                            "--dag", str(recorder), "--plan", "p", "--graph", "g",
+                            "--evidence", "e", "--timing", str(root / "timing.json")],
+                           env={**os.environ, "NIX_CONFIG": "", "CHILD_RECORD": str(record)},
+                           check=True)
+            config = record.read_text()
+            self.assertIn("max-jobs = auto", config)
+            self.assertNotIn("builders =", config)
+            self.assertEqual(json.loads((root / "timing.json").read_text())["workerCount"], 0)
 
 
     def test_discovery_exposes_ssh_ng_error_without_repeated_spam(self):

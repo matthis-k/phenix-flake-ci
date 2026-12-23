@@ -167,18 +167,30 @@ def discover(args):
             print(f"Builder ready: {name}", flush=True)
         if len(ready) != count:
             time.sleep(4)
+    unproven = sorted(name for name in discovered if name not in ready)
+    if len(ready) != count and (last_status_error is not None or unproven):
+        # A broken tailnet or a builder that joined but failed its proof is a
+        # misconfiguration: fail closed.
+        raise RuntimeError(f"only {len(ready)} of {count} authenticated Nix builders became ready"
+                           + (f"; unproven: {unproven}" if unproven else ""))
     if len(ready) != count:
-        raise RuntimeError(f"only {len(ready)} of {count} authenticated Nix builders became ready")
+        # The rest never joined: builder jobs queue when the account runs out
+        # of concurrent jobs. Build with the builders that did start, or on
+        # this runner alone; the evidence step still requires every check.
+        # Late builders are never claimed and retire on their own.
+        print(f"::warning::{len(ready)} of {count} Nix builders became ready; "
+              "continuing with those" + ("" if ready else " and building locally"),
+              flush=True)
     machine_file = Path(args.machines).resolve()
     machine_file.parent.mkdir(parents=True, exist_ok=True)
     slots = positive(args.slots, 1, 32)
     # Format: URI system SSH-key maxJobs speedFactor supportedFeatures mandatoryFeatures
     machine_file.write_text("".join(
         f"{store_uri(ready[name])} {args.system} - {slots} 1 - -\n"
-        for name in names
+        for name in names if name in ready
     ))
     Path(args.hosts).write_text(json.dumps(ready, sort_keys=True) + "\n")
-    print(f"Configured {count} Nix remote builders ({slots} slots each)")
+    print(f"Configured {len(ready)} Nix remote builders ({slots} slots each)")
 
 
 def build(args):
@@ -186,9 +198,13 @@ def build(args):
     if not machines.is_file():
         raise ValueError("missing verified Nix machine list")
     env = os.environ.copy()
-    env["NIX_CONFIG"] = (env.get("NIX_CONFIG", "") +
-                         f"\nbuilders = @{machines}\nmax-jobs = 0\n"
-                         "builders-use-substitutes = true\n")
+    if machines.read_text().strip():
+        env["NIX_CONFIG"] = (env.get("NIX_CONFIG", "") +
+                             f"\nbuilders = @{machines}\nmax-jobs = 0\n"
+                             "builders-use-substitutes = true\n")
+    else:
+        # No builder became ready: this runner builds everything itself.
+        env["NIX_CONFIG"] = env.get("NIX_CONFIG", "") + "\nmax-jobs = auto\n"
     started = time.monotonic()
     try:
         subprocess.run(["python3", args.dag, "build", "--plan", args.plan,
@@ -242,10 +258,12 @@ def stop(args):
             invoke("sudo", "ssh", f"runner@{ip}", "touch", COMPLETION, timeout=15)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
             errors.append(str(exc))
+    # A builder that never appeared was never claimed; it retires on its own.
     missing = sorted(expected - targets.keys())
-    if missing or errors:
-        raise RuntimeError(f"could not release workers: missing={missing}, "
-                           f"ssh_failures={len(errors)}")
+    if missing:
+        print(f"Builders not seen, left to retire unclaimed: {missing}", flush=True)
+    if errors:
+        raise RuntimeError(f"could not release workers: ssh_failures={len(errors)}")
 
 
 def hold(args):
@@ -258,7 +276,10 @@ def hold(args):
             return
         claimed = claimed or Path(STARTED).is_file()
         if not claimed and time.monotonic() >= startup_end:
-            raise RuntimeError("unclaimed remote worker startup lease expired")
+            # The coordinator started without this builder, or not yet. It
+            # was not needed, so it is not a failure.
+            print("Remote worker not claimed before its startup lease expired; retiring")
+            return
         time.sleep(4)
     raise RuntimeError("coordinator did not release worker before deadline")
 
