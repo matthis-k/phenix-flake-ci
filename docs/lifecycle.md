@@ -15,7 +15,8 @@ This is the shared policy for every Phenix repository. A repository's own
 
 Branch names, rebase timing, commit style and draft PRs are guidance. Use
 `feat/`, `fix/`, `chore/`, `docs/` and similar prefixes. Squash topic PRs into
-`dev`. Merge `main` into `dev` with a merge commit, never a squash.
+`dev`, except in [`phenix-flake-ci`](#change-phenix-flake-ci). Merge `main` into
+`dev` with a merge commit, never a squash.
 
 ## How much CI runs
 
@@ -83,6 +84,21 @@ plus `Cargo.lock`, `GIT_TAG` in CMake, and `uses: …@<sha>` with any
 `library_ref` in workflows. After bumping `phenix-flake-ci`, regenerate
 generated workflows and hooks from the maintenance declaration and commit them.
 In `phenix-hosts`, edit `modules/inputs.nix` and run `nix run .#write-flake`.
+
+## Change `phenix-flake-ci`
+
+Its own CI does not run the workflows it gives to other repositories. Before
+merging a change to a workflow, or to code a workflow runs:
+
+1. Open a PR in `phenix-ai` that pins the head of the `phenix-flake-ci` PR.
+   The pin check reports that commit as not on `dev` until step 3.
+2. Start the CI workflow by hand on that branch. Manual runs are full.
+3. When it passes, merge the `phenix-flake-ci` PR with a merge commit, not a
+   squash. The tested commit is then on `dev`, so the pin in `phenix-ai` is
+   valid as it stands and needs no second relock.
+
+Collect related fixes in one PR. Every landed revision can cost each consumer a
+relock and a CI run.
 
 ## Release
 
