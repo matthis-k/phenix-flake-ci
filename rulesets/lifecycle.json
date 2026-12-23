@@ -7,7 +7,7 @@
       "conditions": { "ref_name": { "include": ["refs/heads/dev"], "exclude": [] } },
       "rules": [
         { "type": "pull_request", "parameters": "inherit" },
-        { "type": "required_status_checks", "parameters": "inherit" },
+        { "type": "required_status_checks", "parameters": { "do_not_enforce_on_create": false, "required_status_checks": [{ "context": "gate" }], "strict_required_status_checks_policy": true } },
         { "type": "non_fast_forward" },
         { "type": "deletion" }
       ],
