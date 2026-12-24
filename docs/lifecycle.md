@@ -15,8 +15,10 @@ This is the shared policy for every Phenix repository. A repository's own
 
 Branch names, rebase timing, commit style and draft PRs are guidance. Use
 `feat/`, `fix/`, `chore/`, `docs/` and similar prefixes. Squash topic PRs into
-`dev`, except in [`phenix-flake-ci`](#change-phenix-flake-ci). Merge `main` into
-`dev` with a merge commit, never a squash.
+`dev`. Use a merge commit instead when another open PR builds on this one or
+pins its commit, as in [`phenix-flake-ci`](#change-phenix-flake-ci): a squash
+replaces the commit they depend on. Merge `main` into `dev` with a merge commit,
+never a squash.
 
 ## How much CI runs
 
